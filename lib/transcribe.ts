@@ -1,0 +1,98 @@
+/**
+ * Composer dictation, server side: validate a recorded clip and send it to
+ * OpenAI's /v1/audio/transcriptions endpoint. The clip is never written to disk.
+ * Route: app/api/transcribe/route.ts. Client: lib/use-dictation.ts.
+ */
+
+/** Well under OpenAI's 25 MB cap and the proxy body limit; ~25 minutes of opus at 48 kbps. */
+export const DICTATION_MAX_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_TRANSCRIBE_MODEL = "gpt-transcribe";
+
+/** True when either dictation or inline voice mode allows calling /api/transcribe. */
+export function isTranscribeEnabled(isEnabled: (id: string) => boolean): boolean {
+  return isEnabled("chat.dictation") || isEnabled("chat.voice");
+}
+
+const OPENAI_TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions";
+const TRANSCRIBE_TIMEOUT_MS = 60_000;
+
+// OpenAI picks the decoder from the filename extension, so map the recorder's MIME type to one.
+const EXT_BY_MIME: Record<string, string> = {
+  "audio/webm": "webm",
+  "video/webm": "webm",
+  "audio/mp4": "mp4",
+  "video/mp4": "mp4",
+  "audio/x-m4a": "m4a",
+  "audio/m4a": "m4a",
+  "audio/aac": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/ogg": "ogg",
+};
+
+export class TranscribeError extends Error {
+  readonly status: number;
+  /** Upstream detail for the server log; never sent to the client. */
+  readonly detail?: string;
+  constructor(message: string, status: number, detail?: string) {
+    super(message);
+    this.name = "TranscribeError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/** `dictation.<ext>` for a supported recorder MIME type (codec params ignored), else null. */
+export function dictationFileName(mimeType: string): string | null {
+  const base = mimeType.split(";")[0].trim().toLowerCase();
+  const ext = EXT_BY_MIME[base];
+  return ext ? `dictation.${ext}` : null;
+}
+
+export type TranscribeOptions = {
+  apiKey: string;
+  model?: string;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+};
+
+/** Transcribe one recorded clip; returns the trimmed text (may be empty for silence). */
+export async function transcribeClip(clip: Blob, opts: TranscribeOptions): Promise<string> {
+  if (!opts.apiKey) throw new TranscribeError("Dictation is not configured on this server (OPENAI_API_KEY is missing).", 503);
+  if (clip.size === 0) throw new TranscribeError("No audio was recorded.", 400);
+  if (clip.size > DICTATION_MAX_BYTES) throw new TranscribeError("That recording is too long to transcribe. Try a shorter one.", 413);
+  const fileName = dictationFileName(clip.type || "");
+  if (!fileName) throw new TranscribeError(`Unsupported audio format${clip.type ? ` (${clip.type})` : ""}.`, 415);
+
+  const form = new FormData();
+  form.append("file", clip, fileName);
+  form.append("model", opts.model || DEFAULT_TRANSCRIBE_MODEL);
+
+  const timeout = AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const doFetch = opts.fetchImpl ?? fetch;
+
+  let res: Response;
+  try {
+    res = await doFetch(OPENAI_TRANSCRIBE_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${opts.apiKey}` },
+      body: form,
+      signal,
+    });
+  } catch (err) {
+    if (timeout.aborted) throw new TranscribeError("Transcription timed out.", 504);
+    throw new TranscribeError("Could not reach the transcription service.", 502, err instanceof Error ? err.message : String(err));
+  }
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new TranscribeError(`Transcription failed (HTTP ${res.status}).`, 502, body.slice(0, 500));
+  }
+  const data = (await res.json().catch(() => null)) as { text?: unknown } | null;
+  if (!data || typeof data.text !== "string") throw new TranscribeError("Transcription service returned no text.", 502);
+  return data.text.trim();
+}

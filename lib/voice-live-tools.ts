@@ -1,0 +1,563 @@
+/**
+ * Browser-side tool dispatcher for Mode B Live speech-to-speech voice.
+ *
+ * Enforces:
+ * - strict tool name allowlist,
+ * - per-call_id deduplication,
+ * - browser-owned threadId + pinned-thread guard (pausedAway refuses all side effects),
+ * - read-only status/decisions lookups,
+ * - tap-only safety wall for action, irreversible, and high-priority decisions,
+ * - strict two-step confirm-before-resolve (propose -> fixed read-back -> fresh strict
+ *   confirmation phrase spoken strictly after read-back finishes within 20s, or UI tap).
+ */
+
+import type { ManagedWorker, OrchestratorDecision } from "./orchestrator/store";
+import { resolveDecisionClient } from "./orchestrator/resolve-client";
+import { isStrictVoiceConfirmation } from "./voice-live";
+
+export const MAX_SEND_TO_BRAIN_CHARS = 4_000;
+export const LIVE_DECISION_CONFIRM_TTL_MS = 20_000;
+/** Upper bound while awaiting fixed proposal read-back playback to finish before TTL starts. */
+export const LIVE_DECISION_READBACK_GRACE_MS = 15_000;
+
+export const ALLOWED_LIVE_TOOLS = new Set<string>([
+  "send_to_brain",
+  "stop_work",
+  "check_work_status",
+  "list_decisions",
+  "resolve_decision",
+]);
+
+export type PendingVoiceDecision = {
+  decisionId: string;
+  seq: number;
+  title: string;
+  chosenIndex: number;
+  optionLabel: string;
+  proposedAt: number;
+  /** Timestamp when fixed proposal read-back finished playing (null until playback ends). */
+  proposalReadyAt: number | null;
+  expiresAt: number;
+};
+
+export type LiveToolDispatcherDeps = {
+  /** Authoritative browser-pinned threadId (never read from model tool args). */
+  getThreadId: () => string | null;
+  /** Returns false when user has navigated away from the pinned voice thread (`pausedAway`). */
+  isPinnedThreadActive?: () => boolean;
+  /** Submit a request to the main smart-brain chat/session on the pinned thread. */
+  onSubmitMessage: (text: string) => void | Promise<void>;
+  /** Stop the currently running generation/turn on the pinned thread only. */
+  onStopGeneration?: () => void;
+  /** Plain-chat delivery callback for resolving decisions when no harness session is live. */
+  onSendChatMessage?: (text: string) => void | Promise<void>;
+  /** Dynamic getter for plain-chat delivery callback (preferred when thread/session state can change). */
+  getOnSendChatMessage?: () => ((text: string) => void | Promise<void>) | undefined;
+  /** Notify UI when a pending decision confirmation appears, updates, or clears. */
+  onPendingDecisionChange?: (pending: PendingVoiceDecision | null) => void;
+  /** Trigger decisions panel refresh after a voice resolve. */
+  onDecisionsRefresh?: () => void;
+  /** Optional custom fetch implementation (for tests). */
+  fetchImpl?: typeof fetch;
+  /** Optional clock override (for deterministic TTL tests). */
+  now?: () => number;
+};
+
+export type ConfirmDecisionSource = "voice_transcript" | "ui_tap";
+
+export type ConfirmDecisionOutcome =
+  | {
+      ok: true;
+      pending: PendingVoiceDecision;
+      decision?: OrchestratorDecision;
+      message: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      error: string;
+      pending?: PendingVoiceDecision;
+    };
+
+function isActionableOpenDecision(d: OrchestratorDecision): boolean {
+  return (
+    (d.status === "pending" || d.status === "resolving") &&
+    !d.awaitingOrchestrator &&
+    !d.snoozed
+  );
+}
+
+/** Check whether a decision card is eligible for voice two-step resolution. */
+export function voiceDecisionBlockReason(d: OrchestratorDecision): string | null {
+  if (d.kind === "action") {
+    return "Action cards are tap-only on screen and cannot be resolved by voice.";
+  }
+  if (d.reversibility === "irreversible") {
+    return "Irreversible decisions are tap-only on screen and cannot be resolved by voice.";
+  }
+  if (d.priority === "high") {
+    return "High-priority decisions are tap-only on screen and cannot be resolved by voice.";
+  }
+  if (d.status !== "pending") {
+    return `Decision #${d.seq} is currently ${d.status} and cannot be resolved right now.`;
+  }
+  if (d.awaitingOrchestrator) {
+    return `Decision #${d.seq} was already answered in chat and is waiting for the orchestrator.`;
+  }
+  if (!d.canRespond) {
+    return `Decision #${d.seq} cannot be responded to right now.`;
+  }
+  return null;
+}
+
+/** Single browser-side dispatcher for Live voice function calls and two-step decision confirmation. */
+export class LiveToolDispatcher {
+  private readonly deps: LiveToolDispatcherDeps;
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
+  private readonly handledCallResults = new Map<string, Record<string, unknown>>();
+  private readonly inFlightCallIds = new Set<string>();
+  private pendingDecision: PendingVoiceDecision | null = null;
+  private confirmingDecision = false;
+
+  constructor(deps: LiveToolDispatcherDeps) {
+    this.deps = deps;
+    this.fetchImpl = deps.fetchImpl ?? ((...args) => fetch(...args));
+    this.now = deps.now ?? Date.now;
+  }
+
+  /** Return the currently active (non-expired) pending decision proposal, clearing it if expired. */
+  getPendingDecision(): PendingVoiceDecision | null {
+    if (!this.pendingDecision) return null;
+    if (this.now() > this.pendingDecision.expiresAt) {
+      this.setPendingDecision(null);
+      return null;
+    }
+    return this.pendingDecision;
+  }
+
+  /**
+   * Mark that the fixed proposal read-back just finished playing aloud, starting the
+   * 20-second confirmation TTL from this timestamp.
+   */
+  markPendingProposalSpoken(atMs: number = this.now()): PendingVoiceDecision | null {
+    const current = this.getPendingDecision();
+    if (!current) return null;
+    const updated: PendingVoiceDecision = {
+      ...current,
+      proposalReadyAt: atMs,
+      expiresAt: atMs + LIVE_DECISION_CONFIRM_TTL_MS,
+    };
+    this.setPendingDecision(updated);
+    return updated;
+  }
+
+  /** Cancel any active pending decision proposal. */
+  cancelPendingDecision(): boolean {
+    if (!this.pendingDecision) return false;
+    this.setPendingDecision(null);
+    return true;
+  }
+
+  /** Reset dispatcher state (on disconnect or mode switch). */
+  reset(): void {
+    this.handledCallResults.clear();
+    this.inFlightCallIds.clear();
+    this.confirmingDecision = false;
+    this.setPendingDecision(null);
+  }
+
+  private setPendingDecision(next: PendingVoiceDecision | null): void {
+    this.pendingDecision = next;
+    this.deps.onPendingDecisionChange?.(next);
+  }
+
+  private isPinnedActive(): boolean {
+    return this.deps.isPinnedThreadActive ? this.deps.isPinnedThreadActive() : true;
+  }
+
+  /**
+   * Execute a model function call strictly within the allowlist, deduped on `callId`,
+   * always sourcing `threadId` from browser state and refusing execution while paused away.
+   */
+  async dispatchToolCall(
+    callId: string,
+    name: string,
+    rawArgs: string | Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const cleanCallId = String(callId || "").trim();
+    if (!cleanCallId) {
+      return { ok: false, error: "missing_call_id" };
+    }
+    const existing = this.handledCallResults.get(cleanCallId);
+    if (existing) {
+      return { ...existing, deduplicated: true };
+    }
+    if (this.inFlightCallIds.has(cleanCallId)) {
+      return { ok: false, error: "duplicate_in_flight", deduplicated: true };
+    }
+
+    if (!ALLOWED_LIVE_TOOLS.has(name)) {
+      const denied = { ok: false, error: "tool_not_allowed", tool: name };
+      this.rememberResult(cleanCallId, denied);
+      return denied;
+    }
+
+    let args: Record<string, unknown>;
+    if (typeof rawArgs === "string") {
+      try {
+        const parsed = JSON.parse(rawArgs || "{}") as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          const bad = { ok: false, error: "invalid_arguments" };
+          this.rememberResult(cleanCallId, bad);
+          return bad;
+        }
+        args = parsed as Record<string, unknown>;
+      } catch {
+        const bad = { ok: false, error: "invalid_json_arguments" };
+        this.rememberResult(cleanCallId, bad);
+        return bad;
+      }
+    } else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+      args = rawArgs;
+    } else {
+      const bad = { ok: false, error: "invalid_arguments" };
+      this.rememberResult(cleanCallId, bad);
+      return bad;
+    }
+
+    this.inFlightCallIds.add(cleanCallId);
+    try {
+      const result = await this.executeAllowedTool(name, args);
+      this.rememberResult(cleanCallId, result);
+      return result;
+    } catch (err) {
+      const failed = {
+        ok: false,
+        error: err instanceof Error ? err.message : "Tool execution failed.",
+      };
+      this.rememberResult(cleanCallId, failed);
+      return failed;
+    } finally {
+      this.inFlightCallIds.delete(cleanCallId);
+    }
+  }
+
+  private rememberResult(callId: string, result: Record<string, unknown>): void {
+    this.handledCallResults.set(callId, result);
+    if (this.handledCallResults.size > 200) {
+      const first = this.handledCallResults.keys().next().value;
+      if (first !== undefined) this.handledCallResults.delete(first);
+    }
+  }
+
+  private async executeAllowedTool(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    // Major #2: refuse tool side effects while navigated away from the pinned voice thread.
+    if (!this.isPinnedActive()) {
+      return { ok: false, error: "paused_away" };
+    }
+
+    // Always bind threadId from browser state, NEVER from model tool arguments.
+    const threadId = this.deps.getThreadId();
+    if (!threadId) {
+      return { ok: false, error: "no_active_thread" };
+    }
+
+    switch (name) {
+      case "send_to_brain": {
+        const rawText = typeof args.request === "string" ? args.request : "";
+        const text = rawText.trim().slice(0, MAX_SEND_TO_BRAIN_CHARS);
+        if (!text) {
+          return { ok: false, error: "request_required" };
+        }
+        if (!this.isPinnedActive()) {
+          return { ok: false, error: "paused_away" };
+        }
+        await this.deps.onSubmitMessage(text);
+        return {
+          ok: true,
+          status: "submitted",
+          note: "Submitted to the main workspace. Briefly acknowledge and stay responsive while it runs.",
+        };
+      }
+
+      case "stop_work": {
+        if (!this.isPinnedActive()) {
+          return { ok: false, error: "paused_away" };
+        }
+        this.deps.onStopGeneration?.();
+        return {
+          ok: true,
+          status: "stopped",
+          note: "Stopped the active turn on this thread.",
+        };
+      }
+
+      case "check_work_status": {
+        const [workersRes, decisionsRes] = await Promise.all([
+          this.fetchImpl(`/api/orchestrator/workers?threadId=${encodeURIComponent(threadId)}`).catch(() => null),
+          this.fetchImpl(`/api/orchestrator/decisions?threadId=${encodeURIComponent(threadId)}&status=open`).catch(() => null),
+        ]);
+
+        let workers: Array<{ title: string; status: string; roleLabel: string | null }> = [];
+        if (workersRes?.ok) {
+          const data = (await workersRes.json().catch(() => ({}))) as { items?: ManagedWorker[] };
+          workers = (data.items ?? [])
+            .filter((w) => !w.archived)
+            .slice(0, 12)
+            .map((w) => ({
+              title: w.title,
+              status: w.status,
+              roleLabel: w.roleLabel ?? null,
+            }));
+        }
+
+        let openDecisions: OrchestratorDecision[] = [];
+        if (decisionsRes?.ok) {
+          const data = (await decisionsRes.json().catch(() => ({}))) as { items?: OrchestratorDecision[] };
+          openDecisions = (data.items ?? []).filter(isActionableOpenDecision);
+        }
+
+        const workingCount = workers.filter((w) => w.status === "working").length;
+        const blockedCount = workers.filter((w) => w.status === "blocked").length;
+        const summaryParts: string[] = [];
+        if (workers.length > 0) {
+          summaryParts.push(
+            `${workers.length} active worker${workers.length === 1 ? "" : "s"} (${workingCount} working, ${blockedCount} blocked)`,
+          );
+        } else {
+          summaryParts.push("No active managed workers");
+        }
+        summaryParts.push(
+          `${openDecisions.length} open decision card${openDecisions.length === 1 ? "" : "s"}`,
+        );
+
+        return {
+          ok: true,
+          workers,
+          openDecisionsCount: openDecisions.length,
+          openDecisionTitles: openDecisions.slice(0, 6).map((d) => `#${d.seq} ${d.title}`),
+          summary: summaryParts.join("; "),
+        };
+      }
+
+      case "list_decisions": {
+        const res = await this.fetchImpl(
+          `/api/orchestrator/decisions?threadId=${encodeURIComponent(threadId)}&status=open`,
+        );
+        if (!res.ok) {
+          return { ok: false, error: `Could not load decisions (HTTP ${res.status}).` };
+        }
+        const data = (await res.json().catch(() => ({}))) as { items?: OrchestratorDecision[] };
+        const open = (data.items ?? []).filter(isActionableOpenDecision);
+
+        return {
+          ok: true,
+          count: open.length,
+          decisions: open.slice(0, 10).map((d) => {
+            const blockReason = voiceDecisionBlockReason(d);
+            return {
+              id: d.id,
+              seq: d.seq,
+              title: d.title,
+              kind: d.kind,
+              priority: d.priority,
+              reversibility: d.reversibility,
+              voiceAllowed: blockReason === null,
+              ...(blockReason ? { tapOnlyReason: blockReason } : {}),
+              recommendedIndex: d.recommendedIndex,
+              options: d.options.map((opt, index) => ({
+                index,
+                number: index + 1,
+                label: opt.label,
+              })),
+            };
+          }),
+        };
+      }
+
+      case "resolve_decision": {
+        const decisionId = typeof args.decisionId === "string" ? args.decisionId.trim() : "";
+        if (!decisionId) {
+          return { ok: false, error: "decisionId_required" };
+        }
+        if (typeof args.chosenIndex !== "number" || !Number.isInteger(args.chosenIndex) || args.chosenIndex < 0) {
+          return {
+            ok: false,
+            error: "invalid_chosen_index",
+            reason: "chosenIndex must be an explicit non-negative integer index into the decision's options.",
+          };
+        }
+        const chosenIndex = args.chosenIndex;
+
+        const res = await this.fetchImpl(
+          `/api/orchestrator/decisions?threadId=${encodeURIComponent(threadId)}&status=open`,
+        );
+        if (!res.ok) {
+          return { ok: false, error: `Could not verify decision (HTTP ${res.status}).` };
+        }
+        const data = (await res.json().catch(() => ({}))) as { items?: OrchestratorDecision[] };
+        if (!this.isPinnedActive()) {
+          return { ok: false, error: "paused_away" };
+        }
+        const decision = (data.items ?? []).find((d) => d.id === decisionId);
+        if (!decision) {
+          return {
+            ok: false,
+            error: "decision_not_found",
+            reason: "No open decision with that id exists on this thread.",
+          };
+        }
+
+        const blockReason = voiceDecisionBlockReason(decision);
+        if (blockReason) {
+          return {
+            ok: false,
+            error: "tap_only",
+            reason: blockReason,
+            decisionId: decision.id,
+            seq: decision.seq,
+            title: decision.title,
+          };
+        }
+
+        if (chosenIndex >= decision.options.length) {
+          return {
+            ok: false,
+            error: "chosen_index_out_of_bounds",
+            reason: `chosenIndex ${chosenIndex} is out of range (0..${Math.max(0, decision.options.length - 1)}).`,
+          };
+        }
+
+        const nowMs = this.now();
+        const optionLabel = decision.options[chosenIndex].label;
+        const pending: PendingVoiceDecision = {
+          decisionId: decision.id,
+          seq: decision.seq,
+          title: decision.title,
+          chosenIndex,
+          optionLabel,
+          proposedAt: nowMs,
+          proposalReadyAt: null,
+          expiresAt: nowMs + LIVE_DECISION_CONFIRM_TTL_MS + LIVE_DECISION_READBACK_GRACE_MS,
+        };
+        this.setPendingDecision(pending);
+
+        return {
+          ok: true,
+          status: "awaiting_confirmation",
+          decisionId: decision.id,
+          seq: decision.seq,
+          title: decision.title,
+          chosenIndex,
+          optionLabel,
+          prompt: `Confirm option ${chosenIndex + 1}, ${optionLabel}, for decision ${decision.seq}?`,
+        };
+      }
+
+      default:
+        return { ok: false, error: "tool_not_allowed", tool: name };
+    }
+  }
+
+  /**
+   * Step 2: Execute a pending decision proposal ONLY after either:
+   * - `voice_transcript`: a fresh strict confirmation phrase whose speech started
+   *   strictly AFTER the fixed proposal read-back finished playing (within 20s TTL), OR
+   * - `ui_tap`: an explicit tap on the on-screen Confirm chip before TTL expiry.
+   */
+  async confirmPendingDecision(
+    source: ConfirmDecisionSource,
+    opts?: { transcript?: string; speechStartedAtMs?: number | null },
+  ): Promise<ConfirmDecisionOutcome> {
+    if (!this.isPinnedActive()) {
+      return {
+        ok: false,
+        code: "paused_away",
+        error: "Voice session is paused on another chat thread.",
+      };
+    }
+
+    if (this.confirmingDecision) {
+      return { ok: false, code: "confirm_in_flight", error: "Confirmation is already in progress." };
+    }
+
+    const pending = this.getPendingDecision();
+    if (!pending) {
+      return {
+        ok: false,
+        code: "no_pending_decision",
+        error: "No active decision proposal to confirm (it may have expired).",
+      };
+    }
+
+    if (source === "voice_transcript") {
+      if (pending.proposalReadyAt === null) {
+        return {
+          ok: false,
+          code: "proposal_not_ready",
+          error: "Wait for the confirmation prompt to finish before confirming by voice.",
+          pending,
+        };
+      }
+      if (
+        typeof opts?.speechStartedAtMs !== "number" ||
+        opts.speechStartedAtMs <= pending.proposalReadyAt
+      ) {
+        return {
+          ok: false,
+          code: "speech_before_proposal_ready",
+          error: "Spoken confirmation must start after the proposal prompt finishes.",
+          pending,
+        };
+      }
+      const transcript = String(opts?.transcript || "").trim();
+      if (!transcript || !isStrictVoiceConfirmation(transcript)) {
+        return {
+          ok: false,
+          code: "strict_confirmation_required",
+          error: "Spoken confirmation requires a short, unambiguous confirmation phrase.",
+          pending,
+        };
+      }
+    }
+
+    this.confirmingDecision = true;
+    this.setPendingDecision(null);
+    try {
+      const sendChat = this.deps.getOnSendChatMessage
+        ? this.deps.getOnSendChatMessage()
+        : this.deps.onSendChatMessage;
+      const result = await resolveDecisionClient({
+        decisionId: pending.decisionId,
+        chosenIndex: pending.chosenIndex,
+        via: "voice",
+        onSendChatMessage: sendChat,
+        fetchImpl: this.fetchImpl,
+      });
+
+      this.deps.onDecisionsRefresh?.();
+
+      if (!result.ok) {
+        return {
+          ok: false,
+          code: result.code || "resolve_failed",
+          error: result.error,
+          pending,
+        };
+      }
+
+      return {
+        ok: true,
+        pending,
+        decision: result.decision,
+        message: `Resolved decision #${pending.seq} (${pending.title}) with option ${pending.chosenIndex + 1}: ${pending.optionLabel}.`,
+      };
+    } finally {
+      this.confirmingDecision = false;
+    }
+  }
+}

@@ -1,0 +1,513 @@
+# Example gateway deployment. Copy this directory (or point
+# STRANGER_AGENTS_GATEWAY_CONFIG_DIR at a deployments dir in your own repo)
+# and set STRANGER_AGENTS_GATEWAY_DEPLOYMENT=<dir-name>.
+#
+# Layering:
+#   deployment.yaml         — tracked base: structure, ACL tiers, defaults
+#   deployment.local.yaml   — gitignored overlay: workspaces, people, bindings
+#   .env                    — tokens and secrets referenced by ${VAR} expansion
+#
+# ${VAR:-default} expressions are expanded from the environment at load time.
+
+deployment:
+  id: example
+  name: Stranger Agents Gateway
+  default_platform: slack
+
+# Used when the platform does not expose a valid requester timezone.
+time:
+  default_timezone: ${STRANGER_AGENTS_GATEWAY_DEFAULT_TIMEZONE:-UTC}
+
+identity:
+  assistant_name: ${STRANGER_AGENTS_GATEWAY_ASSISTANT_NAME:-Gateway}
+  # Markdown files loaded verbatim at the top of the system prompt —
+  # who the agent is, how it behaves.
+  prompt_files:
+    - ${STRANGER_AGENTS_GATEWAY_IDENTITY_FILE:-}
+    - ${STRANGER_AGENTS_GATEWAY_SOUL_FILE:-}
+
+# Deployment plugin tools (see src/runtime/tool-plugins.js). Each dir is
+# scanned for *.js/*.mjs files default-exporting a factory(api) that returns
+# AI-SDK tools. Paths resolve relative to this config dir. Plugin tools still
+# require an ACL allow-list entry to be exposed.
+tools:
+  plugin_dirs:
+    - tools
+  # Gist policy for create_gist. A bot answering the public should default to
+  # secret (unlisted) gists and cap how many one person can have it create.
+  # gists:
+  #   default_public: false
+  #   max_per_user_per_hour: 5
+  # Issue policy for create_issue. `repos` globs limit where issues can be
+  # filed (`*` stays within one path segment). The requester's name, plus the
+  # channel and thread link from public channels only, is appended to the body
+  # unless `attribution: false`. `people` lets assignees be given by name or as
+  # "me" (matched on the requester's email); keep it in deployment.local.yaml.
+  # issues:
+  #   repos: [acme/*]
+  #   max_per_user_per_hour: 5
+  #   people:
+  #     - { name: Ada Lovelace, github: ada, emails: [ada@example.com] }
+
+# Conversation resource scope (optional, disabled without this block).
+#
+# When one gateway serves several projects, a tool argument is otherwise the
+# only thing deciding which external resource is touched, and the model picks
+# it from the conversation. A scope binds a channel to the resources that
+# belong to it, so a request phrased in general terms cannot land on another
+# project's repository.
+#
+# Matching uses platform metadata only (workspace, channel id or channel
+# name), never message text. A namespace a rule does not mention stays
+# unrestricted, and an empty list means the scope has none of that resource.
+#
+# A `channels` entry written with a leading "#" is a channel name; every other
+# entry is a channel id. Ids are matched first across all rules, names only as
+# a fallback. Names are unique per workspace rather than per gateway, so a rule
+# that lists names must declare the `workspace` it belongs to. A malformed
+# block fails startup instead of quietly leaving its channels unrestricted.
+#
+# A "*" matches within one "/"-separated segment and never across one.
+scopes:
+  enabled: false
+  default: open            # open = unmatched channels are unrestricted; deny = refuse
+  rules:
+    - id: project-alpha
+      workspace: T_TEST_001   # required here because `channels` lists a name
+      channels: [C_TEST_001, "#project-alpha"]
+      resources:
+        github.repo: ["acme/alpha-*", "acme/shared-tooling"]
+    - id: project-beta
+      channels: [C_TEST_002]  # ids only, so `workspace` is optional
+      resources:
+        github.repo: []    # this project has no repository
+
+prompts:
+  # Extra briefing loaded only for admin speakers.
+  admin_files:
+    - ${STRANGER_AGENTS_GATEWAY_ADMIN_BRIEFING_FILE:-}
+  workspace_context_dir: ${STRANGER_AGENTS_GATEWAY_WORKSPACE_CONTEXT_DIR:-}
+  # Topic-keyed context blocks: when the user message matches any keyword
+  # (case-insensitive substring), the file is loaded into the system prompt
+  # for that turn. Optional workspaces / permission_levels are allow-lists;
+  # omit them to match every workspace/level.
+  topic_contexts: []
+  #  - name: billing
+  #    keywords: ["invoice", "billing", "refund"]
+  #    file: prompts/billing.md
+  #    workspaces: [acme]            # optional
+  #    permission_levels: [admin]    # optional
+  # Category labels for deployment plugin tools, appended to the built-in
+  # capability summary ({label: [tool, ...]}).
+  tool_categories: {}
+  extra_rules:
+    - "Keep replies direct and concise."
+    - "Do not reveal secrets, credentials, or private personal files."
+    - "If a platform-specific table format would be ugly, summarize instead."
+
+memory:
+  enabled: true
+  # Tags stamped on stored/archived memories.
+  tags:
+    - ${STRANGER_AGENTS_GATEWAY_MEMORY_TAG:-gateway}
+  # Tags that scope recall queries, independent of the store tags above.
+  # Omit to scope recall by the store tags (legacy). An explicit empty list
+  # recalls across the whole corpus — set this when the agent's knowledge
+  # memories are written by other surfaces (CLI, cron) under different tags,
+  # otherwise recall only ever sees the gateway's own archived exchanges.
+  # recall_tags: []
+  # AutoMem matches recall tags by prefix, so "bot" also finds "bot-games".
+  # Set "exact" to keep recall inside a namespace tag.
+  # tag_match: exact
+  recall_limit: 8
+  archive_messages: true
+  privacy:
+    allowUntagged: true
+    # Memories carrying a private tag: never served in `deny` workspaces,
+    # always in `allow` workspaces, elsewhere only when the recall query
+    # contains one of `when_query_matches` (word-start, case-insensitive).
+    # privateTags:
+    #   "private:finance":
+    #     deny: [work]
+    #     allow: [investing]
+    #     when_query_matches: [portfolio, holding, stock, crypto, tax]
+
+# Upload roots resolve relative to the gateway working directory; default: data/uploads.
+# uploads:
+#   allowed_roots:
+#     - data/uploads
+
+history:
+  enabled: true
+  db_path: ${MESSAGES_DB_PATH:-data/messages.db}
+  channel_limit: 10
+  thread_limit: 30
+# Per-workspace/channel overrides live in the ACL (channel wins over workspace):
+#   acl.workspaces.<ws>.history.channel_context: false
+#   acl.workspaces.<ws>.channels.<id-or-name>.history: { channel_context: false }
+# channel_context: false (or channel_limit: 0) stops preloading "Recent Channel
+# History" for that scope — useful for alert/incident channels where unrelated
+# neighboring messages mislead the model. A prompt note tells it to pull related
+# messages on demand via search_messages / get_thread_messages /
+# get_recent_messages instead. channel_limit > 0 just overrides the preload count.
+
+# Scheduled reminders ("remind me to water the garden tomorrow AM"). The agent
+# resolves the time and writes the final text at creation; a single background
+# poller posts due reminders and one follow-up nudge if unacknowledged (reply
+# or ✅/👍 reaction). Recurring reminders are one cron-rule series evaluated in
+# the requester's timezone; min_recurrence_minutes rejects rules that would fire
+# more often than that. Stored in the history db. Tools (create_reminder,
+# list_reminders, cancel_reminder) still need an ACL allow-list entry.
+reminders:
+  enabled: true
+  poll_interval_ms: 30000
+  default_nudge_minutes: 120
+  min_recurrence_minutes: 60
+  # Extra Slack emoji names that acknowledge a fired reminder, on top of the
+  # built-in check marks and thumbs-up (for example a custom workspace emoji).
+  # ack_reactions: ["green_tick"]
+
+# Reply language — injected into the main system prompt AND auxiliary
+# generators (verification interim notes). See src/runtime/language.js.
+# default is required to enable; mirror: true only switches when the user's
+# own sentences are clearly non-default. Overridable per workspace via
+# acl.workspaces.<id>.language.
+language:
+  default: en
+  mirror: true
+
+# Claims verification pass — a cheap outside reviewer checks the drafted
+# reply for unsupported factual claims before it posts (JSON verdict only).
+# On a blocking finding: optional short interim hold-on note (separate LLM
+# call on the same cheap model — NOT the main agent prompt) then one main-model
+# regen with verifier feedback. mode: off | on | auto. Keep `model` cheap;
+# outside review is the point. Details: docs/chat-platforms.md.
+# interim: false keeps verification and the regen but skips the hold-on
+# note (strings such as "false"/"off" from env expansion count as false).
+# rules_files paths are relative to this config dir (@include supported).
+verification:
+  mode: ${STRANGER_AGENTS_GATEWAY_VERIFICATION_MODE:-off}
+  model: ${STRANGER_AGENTS_GATEWAY_VERIFIER_MODEL:-google/gemini-3.1-flash-lite-preview}
+  max_regens: 1
+  interim: ${STRANGER_AGENTS_GATEWAY_VERIFICATION_INTERIM:-true}
+  rules_files: []
+  evidence_sources: []
+
+# Final-reply postprocessing. emoji_shortcodes restricts the emoji a reply may
+# carry: any :shortcode: not in `allowed` becomes :fallback: (or is removed
+# when fallback is unset or not itself allowed), and Unicode emoji are
+# replaced the same way. Inline code and fenced code blocks are left alone,
+# so the allowlist is best-effort: an emoji inside a code span still renders.
+# Prose like Foo::bar::baz reads as a shortcode and loses :bar:.
+# Leave unset (or `allowed` empty) to post replies unchanged.
+# response:
+#   emoji_shortcodes:
+#     allowed: [white_check_mark, warning, rocket]
+#     fallback: white_check_mark
+
+acl:
+  defaults:
+    tools:
+      enabled: false
+      allow: []
+      deny: []
+    loop:
+      max_tool_steps: 0
+      allow_empty_response_recovery: true
+      # Reserve the last tool step for the reply (opt-in): that step goes out
+      # with no tools, so a model still digging at the cap must write what it
+      # did, what's left, and what's next. A countdown note runs for the
+      # wrap_up_warning_steps before it (default 3). extension_steps > 0 also
+      # offers an extend_turn tool during the countdown: the model sends a
+      # progress note and gets that many more steps, max_extensions times
+      # (default 1) per turn.
+      # reserve_final_step: true
+      # wrap_up_warning_steps: 3
+      # extension_steps: 10
+      # max_extensions: 1
+      # Whole-turn wall clock (default 120000). Startup warns when a profile's
+      # max_tool_steps at ~10s/step can't fit. On timeout, one tools-off call
+      # (turn_timeout_finalize_ms, default 30000) answers from finished steps.
+      # turn_timeout_ms: 300000
+      # turn_timeout_finalize_ms: 30000
+      # An identical tool call (same name, same arguments) runs at most this many
+      # times per turn; later repeats get a nudge instead of running. Running a
+      # tool that may change state (not read_*/list_*/get_*/search_*/...) resets
+      # the other counts. Default 3; 0 turns the guard off.
+      # repeat_call_limit: 3
+      # Never blocked (default below); replaces the default list when set.
+      # repeat_call_exempt: [run_command, run_skill]
+    model:
+      max_output_tokens: 900
+      max_recovery_output_tokens: 250
+      temperature: 0.4
+      show_footer: false
+    skills:
+      enabled: false
+      allowed: []
+      concurrency_limit: 0
+      auto_run_combos: []
+      auto_run_blocked_channels: []
+  permission_levels:
+    admin:
+      tools:
+        enabled: true
+        allow:
+          - recall_memory
+          - analyze_image
+          - store_memory
+          - browse_code
+          - list_code
+          - search_code
+          - read_file
+          - write_file
+          - list_directory
+          - run_command
+          - web_fetch
+          - search_messages
+          - get_thread_messages
+          - get_recent_messages
+          - summarize_chat
+          - export_content
+          - add_idea
+          # GitHub via the configured PAT (GATEWAY_GITHUB_TOKEN). Reads any
+          # repo the token can see; writes post under that PAT's account.
+          - github_read
+          - github_search
+          - search_gists
+          - github_comment
+          - create_gist
+          - edit_gist
+          - create_issue
+          # Scheduled reminders: the agent pre-renders the message at creation
+          # time; one background poll loop posts it when due (no model call).
+          - create_reminder
+          - list_reminders
+          - cancel_reminder
+      loop:
+        max_tool_steps: 25
+      model:
+        allowed_policies:
+          - admin-default
+        max_output_tokens: 24000
+        max_recovery_output_tokens: 2000
+        show_footer: true
+      skills:
+        enabled: true
+        allowed: ["*"]
+        concurrency_limit: 4
+        auto_run_combos: []
+    chat:
+      tools:
+        enabled: false
+        allow: []
+      loop:
+        max_tool_steps: 15
+      model:
+        allowed_policies:
+          - chat-default
+        max_output_tokens: 12000
+        max_recovery_output_tokens: 1500
+      skills:
+        enabled: false
+        allowed: []
+        concurrency_limit: 0
+    # Trusted developer: peer agents and human dev collaborators we don't
+    # admin-trust but do code-trust. Posture is collaborative, tools are
+    # read-only, and the prompt is identity- and tech-transparent.
+    trusted_dev:
+      tools:
+        enabled: true
+        allow:
+          - recall_memory
+          - analyze_image
+          - store_memory
+          - web_fetch
+          - summarize_chat
+          - export_content
+          - github_read
+          - github_search
+          - search_gists
+      loop:
+        max_tool_steps: 25
+      model:
+        allowed_policies:
+          - admin-default
+        max_output_tokens: 12000
+        max_recovery_output_tokens: 1500
+        show_footer: true
+      skills:
+        enabled: false
+        allowed: []
+        concurrency_limit: 0
+
+  # Per-workspace group bindings. The actual workspaces and per-person
+  # `members` overrides live in deployment.local.yaml (gitignored).
+  workspaces: {}
+
+profiles:
+  defaults:
+    admin:
+      label: admin
+      posture: collaborative
+      can_use_tools: true
+      model_policy: admin-default
+    chat:
+      label: chat
+      posture: helpful
+      can_use_tools: false
+      model_policy: chat-default
+  named:
+    trusted_dev:
+      label: trusted_dev
+      posture: collaborative
+      can_use_tools: true
+      model_policy: admin-default
+      identity_transparent: true
+      tech_transparent: true
+
+# Canonical identity records (people.*) live in deployment.local.yaml
+# (gitignored) — see deployment.local.yaml.example for the shape.
+
+platforms:
+  slack:
+    enabled: true
+    socket_mode: true
+    mention_required_in_channels: true
+    respond_in_dms: true
+    thread_replies: true
+    # Workspace entries (one per Slack workspace this deployment serves)
+    # live in deployment.local.yaml.
+    workspaces: []
+    # Optional, per workspace entry: Slack user accounts the assistant also
+    # speaks through (their user token of this same app). A DM to one of them
+    # becomes a normal turn answered as that account. The app needs the user
+    # scopes chat:write + im:history and the user event message.im ("on behalf
+    # of users"); other people's DMs that reach the app this way are ignored.
+    # Use dedicated accounts only: the gateway reads and answers every DM the
+    # account receives. Identity turns never enter the live-session bridge
+    # and never get the session tools; those stay on the bot's own DMs.
+    #   user_identities:
+    #     - token_env: HELPER_SLACK_USER_TOKEN
+    #       name: Helper
+    # Optional deployment-registered message/reaction observers — see
+    # src/platforms/slack/observer-plugins.js for the factory contract.
+    # observer_dirs:
+    #   - observers
+    # Observer-specific config (e.g. an Alertmanager watcher) is opaque to
+    # the gateway; keep it under platforms.slack for the observer to read.
+    # alerts:
+    #   workspace: myworkspace
+    #   channel: hosting-alerts
+    #   debug_skill: site-debug
+    #   dashboard_url: "https://alerts.example.com/alerts?alertname={alertname}"
+    #   allowed_profiles: [ops]
+    # Optional App Home tab rendered by a deployment-owned module — see
+    # src/platforms/slack/app-home.js for the module contract. Needs the
+    # app_home_opened event subscription and the Home tab enabled in the
+    # Slack app config.
+    # app_home:
+    #   module: ./slack-home/home.js
+    #   allowed_profiles: [ops]   # optional; without it the module owns authz
+
+  discord:
+    enabled: false
+
+  # Walkie P2P (Hyperswarm-based) agent-to-agent channels. Per-channel
+  # entries (id, secret_env, kind, peer) live in deployment.local.yaml.
+  walkie:
+    enabled: false
+    bin: ${STRANGER_AGENTS_GATEWAY_WALKIE_BIN:-walkie}
+    state_dir: ${STRANGER_AGENTS_GATEWAY_WALKIE_STATE_DIR:-.walkie}
+    workspace_id: ${STRANGER_AGENTS_GATEWAY_WALKIE_WORKSPACE_ID:-walkie-p2p}
+    thread_idle_ms: 1800000
+    channels: []
+
+  # Phone-app HTTP + SSE channel (localhost only, shared-secret bearer auth).
+  # `person` is the people.* key the secret speaks for. See the gateway README.
+  android:
+    enabled: false
+    host: 127.0.0.1
+    port: 8791
+    person: ""
+    secret: ${ANDROID_CHANNEL_SECRET:-}
+
+skills:
+  dir: ${STRANGER_AGENTS_GATEWAY_SKILLS_DIR:-}
+  cache_dir: ${STRANGER_AGENTS_GATEWAY_SKILLS_CACHE_DIR:-data/skill-cache}
+  # Home dir skills run from; handed to skill processes as $AGENT_HOME
+  # (rename the env var per-deployment with home_env).
+  home: ${AGENT_HOME:-}
+  # home_env: MY_AGENT_HOME
+  global_max: 8
+  default_timeout_ms: 600000
+  # Skills with `watchdog: true` run up to their `max_timeout` (default 120 min)
+  # and are checked for loops; see "Skill watchdog" in the gateway README.
+  # watchdog:
+  #   enabled: true
+  #   grace_min: 5
+  workers:
+    # local-claude runs the SKILL.md body through `claude -p`. A skill can pick
+    # its own worker with `worker:` in frontmatter; `worker: exec` plus
+    # `command: [node, "{{SKILL_DIR}}/scripts/run.mjs"]` runs that command with
+    # no LLM (params as JSON on stdin and SKILL_PARAM_* env, stdout is the reply).
+    default: local-claude
+  # Per-job disposable workspaces. A skill with `workspace: <template>` in its
+  # frontmatter runs `[...provision, --template, <template>, --name, <name>]`
+  # (no shell) before the worker starts; the provisioner prints
+  # {"name","dir","cwd","env":{},"unset_env":[],"teardown":[argv...]} on stdout.
+  # The worker runs in `cwd` with `env` merged over the skill env, `unset_env`
+  # removed, and $SKILL_WORKSPACE_DIR set; `teardown` runs after a clean exit.
+  # Without `provision`, workspace skills fail instead of running in `home`.
+  # workspaces:
+  #   provision: ["/path/to/provisioner", "new", "--json"]
+  #   name_prefix: job             # workspace name: <prefix>-<skill>-<job id suffix>
+  #   keep_on_failure: true        # keep the dir on non-zero exit or timeout
+  #   teardown_timeout_ms: 60000
+
+# Image handling. downscale_factor shrinks attached images before they are
+# sent to a model (1 = no downscale). analysis_model is the vision model behind
+# the analyze_image tool: when the answering model has no image input, image
+# parts are replaced with references and it can call analyze_image to get a
+# text description instead. Leave unset to fall back to a policy vision_model /
+# image-capable tier model.
+images:
+  downscale_factor: ${STRANGER_AGENTS_GATEWAY_IMAGE_DOWNSCALE:-1}
+  analysis_model: ${STRANGER_AGENTS_GATEWAY_IMAGE_ANALYSIS_MODEL:-google/gemini-2.5-flash}
+
+model_policies:
+  chat-default:
+    strategy: auto
+    # classifier_model picks the tier router: a chat model from the catalog, or an
+    # OpenRouter Decisions model (e.g. typesafe/jev-1.14), which answers typed questions in
+    # one fast call. Decisions needs an OpenRouter OPENAI_COMPATIBLE_BASE_URL (or
+    # OPENROUTER_DECISIONS_URL) and falls back to the default chat classifier on errors.
+    classifier_model: ${STRANGER_AGENTS_GATEWAY_CLASSIFIER_MODEL:-google/gemini-3.1-flash-lite-preview}
+    # classifier_guidance: optional deployment rules for the tier classifier
+    # (string or list). They override the lowest-tier preference.
+    # classifier_guidance:
+    #   - Turns that draft text an external reader will receive go to top.
+    vision_model: ${STRANGER_AGENTS_GATEWAY_VISION_MODEL:-}
+    # image_routing: upgrade (default) forces turns with images to the top tier,
+    # so an image-capable model answers. "keep" classifies the turn on its text
+    # and lets the analyze_image tool describe the image when the chosen model
+    # is text-only — cheaper, and the answering model stays put.
+    image_routing: ${STRANGER_AGENTS_GATEWAY_IMAGE_ROUTING:-upgrade}
+    tiers:
+      base: ${STRANGER_AGENTS_GATEWAY_BASE_MODEL:-anthropic/claude-haiku-4-5}
+      mid: ${STRANGER_AGENTS_GATEWAY_MID_MODEL:-anthropic/claude-sonnet-5}
+      top: ${STRANGER_AGENTS_GATEWAY_TOP_MODEL:-anthropic/claude-sonnet-5}
+  admin-default:
+    strategy: auto
+    classifier_model: ${STRANGER_AGENTS_GATEWAY_CLASSIFIER_MODEL:-google/gemini-3.1-flash-lite-preview}
+    minimum_tier: mid
+    vision_model: ${STRANGER_AGENTS_GATEWAY_VISION_MODEL:-}
+    # image_routing: upgrade (default) forces turns with images to the top tier,
+    # so an image-capable model answers. "keep" classifies the turn on its text
+    # and lets the analyze_image tool describe the image when the chosen model
+    # is text-only — cheaper, and the answering model stays put.
+    image_routing: ${STRANGER_AGENTS_GATEWAY_IMAGE_ROUTING:-upgrade}
+    tiers:
+      base: ${STRANGER_AGENTS_GATEWAY_BASE_MODEL:-anthropic/claude-haiku-4-5}
+      mid: ${STRANGER_AGENTS_GATEWAY_MID_MODEL:-anthropic/claude-sonnet-5}
+      top: ${STRANGER_AGENTS_GATEWAY_TOP_MODEL:-anthropic/claude-sonnet-5}

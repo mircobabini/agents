@@ -1,0 +1,12 @@
+{
+  "appName": "Stranger Agents",
+  "assistantName": "Stranger Agents",
+  "assistantLabel": "STRANGER AGENTS",
+  "description": "Local-first AI chat workspace with collaborative artifacts.",
+  "favicon": "/favicon.svg",
+  "inputPlaceholder": "Ask something. Enter sends, Shift+Enter for new line.",
+  "welcomeHeading": "Ready to chat.",
+  "welcomeSubheading": "Pick a model and start a conversation.",
+  "defaultScheme": "mocha",
+  "defaultTheme": "dark"
+}

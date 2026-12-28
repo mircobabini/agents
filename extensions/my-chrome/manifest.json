@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Stranger Agents: My Chrome",
+  "version": "0.1.0",
+  "description": "Share a tab from your own browser with Stranger Agents, so you and your agent can use it together.",
+  "minimum_chrome_version": "116",
+  "permissions": ["debugger", "tabs", "storage", "alarms"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Stranger Agents: share this tab" }
+}

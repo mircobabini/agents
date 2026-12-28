@@ -1,0 +1,1219 @@
+"use client";
+
+/**
+ * Compact inline Voice Mode dock anchored directly above the chat composer.
+ * Shows a live audio-reactive talking orb, state + caption, mute/unmute,
+ * manual send-now / barge-in stop speaking, and end voice chat controls.
+ */
+
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Icons } from "./nav/icons";
+import type { ComposerVoice, VoiceState } from "@/lib/use-voice-mode";
+import type { VoiceCadence, VoiceDictateEngine, VoiceLiveSensitivity, VoiceResponseStyle } from "@/lib/voice";
+
+const micOnIcon = (
+  <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.85} viewBox="0 0 24 24">
+    <path d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const micOffIcon = (
+  <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.85} viewBox="0 0 24 24">
+    <path d="M12 18.75a6 6 0 005.2-3M6 11.25v1.5a6 6 0 006 6v3.75m-3.75 0h7.5M15 9.75V4.5a3 3 0 00-5.4-1.8M9 9v3.75a3 3 0 004.8 2.4M3 3l18 18" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const sendArrowIcon = (
+  <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2.25} viewBox="0 0 24 24">
+    <path d="M12 19V5m0 0l-6 6m6-6l6 6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const slidersIcon = (
+  <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.85} viewBox="0 0 24 24">
+    <path d="M4 6h16M4 12h16M4 18h16" strokeLinecap="round" />
+    <circle cx="9" cy="6" fill="currentColor" r="1.75" />
+    <circle cx="15" cy="12" fill="currentColor" r="1.75" />
+    <circle cx="10" cy="18" fill="currentColor" r="1.75" />
+  </svg>
+);
+
+const pauseIcon = (
+  <svg aria-hidden="true" className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 24 24">
+    <rect height="14" rx="1.5" width="4" x="6" y="5" />
+    <rect height="14" rx="1.5" width="4" x="14" y="5" />
+  </svg>
+);
+
+const resumeIcon = (
+  <svg aria-hidden="true" className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 24 24">
+    <path d="M7.5 5.25a.75.75 0 011.14-.64l10.5 6.75a.75.75 0 010 1.28l-10.5 6.75A.75.75 0 017.5 18.75V5.25z" />
+  </svg>
+);
+
+const CADENCE_OPTIONS: ReadonlyArray<{ id: VoiceCadence; label: string; detail: string }> = [
+  { id: "manual", label: "Manual", detail: "Tap Send" },
+  { id: "thoughtful", label: "Thoughtful", detail: "3.5s" },
+  { id: "normal", label: "Normal", detail: "2.2s" },
+  { id: "quick", label: "Quick", detail: "1.4s" },
+];
+
+const LIVE_CADENCE_OPTIONS: ReadonlyArray<{ id: VoiceCadence; label: string; detail: string }> = [
+  { id: "manual", label: "Manual", detail: "Tap Send" },
+  { id: "thoughtful", label: "Thoughtful", detail: "2.5s" },
+  { id: "normal", label: "Normal", detail: "1.4s" },
+  { id: "quick", label: "Quick", detail: "0.8s" },
+];
+
+const LIVE_SENSITIVITY_OPTIONS: ReadonlyArray<{ id: VoiceLiveSensitivity; label: string; detail: string }> = [
+  { id: "headset", label: "Near / Headset", detail: "Close mic" },
+  { id: "speakerphone", label: "Speakerphone", detail: "Room / far" },
+];
+
+const DICTATE_ENGINE_OPTIONS: ReadonlyArray<{ id: VoiceDictateEngine; label: string; detail: string }> = [
+  { id: "streaming", label: "Live captions", detail: "Streaming" },
+  { id: "batch", label: "Batch", detail: "Lowest cost" },
+];
+
+const RESPONSE_STYLE_OPTIONS: ReadonlyArray<{ id: VoiceResponseStyle; label: string }> = [
+  { id: "conversational", label: "Conversational" },
+  { id: "direct", label: "Direct" },
+];
+
+function sampleLevel(analyser: AnalyserNode | null, buf: Uint8Array<ArrayBuffer> | null): { level: number; buf: Uint8Array<ArrayBuffer> | null } {
+  if (!analyser) return { level: 0, buf };
+  const target = buf && buf.length === analyser.fftSize ? buf : new Uint8Array(analyser.fftSize);
+  analyser.getByteTimeDomainData(target);
+  let sum = 0;
+  for (let i = 0; i < target.length; i++) {
+    const v = (target[i] - 128) / 128;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / target.length);
+  return { level: Math.min(1, rms * 5.2), buf: target };
+}
+
+/** Reactive circular talking bubble driven straight to DOM refs (no per-frame React renders). */
+function TalkingOrb({
+  state,
+  muted,
+  draftPaused,
+  inputAnalyserRef,
+  outputAnalyserRef,
+}: {
+  state: VoiceState;
+  muted: boolean;
+  draftPaused: boolean;
+  inputAnalyserRef: RefObject<AnalyserNode | null>;
+  outputAnalyserRef: RefObject<AnalyserNode | null>;
+}) {
+  const haloRef = useRef<HTMLSpanElement | null>(null);
+  const coreRef = useRef<HTMLSpanElement | null>(null);
+  const barsRef = useRef<Array<HTMLSpanElement | null>>([]);
+  const isListeningPaused = (muted || draftPaused) && state === "listening";
+
+  useEffect(() => {
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) return;
+
+    let raf = 0;
+    let smoothed = 0;
+    let buf: Uint8Array<ArrayBuffer> | null = null;
+    const baseWeights = [0.42, 0.78, 1.0, 0.78, 0.42];
+
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      let rawLevel = 0;
+      if (state === "listening" && !muted && !draftPaused) {
+        const s = sampleLevel(inputAnalyserRef.current, buf);
+        rawLevel = s.level;
+        buf = s.buf;
+      } else if (state === "speaking") {
+        const s = sampleLevel(outputAnalyserRef.current, buf);
+        rawLevel = s.level;
+        buf = s.buf;
+        // Fallback gentle motion if playing through HTMLAudioElement without analyser signal.
+        if (rawLevel < 0.02) rawLevel = 0.25 + 0.15 * Math.sin(now / 140);
+      } else if (state === "thinking" || state === "connecting") {
+        rawLevel = 0.14 + 0.1 * Math.sin(now / 360);
+      }
+
+      smoothed = smoothed * 0.7 + rawLevel * 0.3;
+
+      const halo = haloRef.current;
+      if (halo) {
+        const paused = isListeningPaused || state === "blocked";
+        const haloScale = paused ? 1 : 1 + smoothed * 0.42;
+        const haloOpacity = paused ? 0.12 : 0.18 + smoothed * 0.36;
+        halo.style.transform = `scale(${haloScale.toFixed(3)})`;
+        halo.style.opacity = haloOpacity.toFixed(3);
+      }
+
+      const core = coreRef.current;
+      if (core) {
+        const paused = isListeningPaused || state === "blocked";
+        const coreScale = paused ? 0.96 : 1 + smoothed * 0.11;
+        core.style.transform = `scale(${coreScale.toFixed(3)})`;
+      }
+
+      for (let i = 0; i < 5; i++) {
+        const bar = barsRef.current[i];
+        if (!bar) continue;
+        if (isListeningPaused || state === "blocked") {
+          bar.style.height = "20%";
+          continue;
+        }
+        const phase = Math.sin(now / 130 + i * 1.15) * 0.5 + 0.5;
+        const energy = state === "thinking" || state === "connecting"
+          ? 0.22 + 0.24 * phase
+          : 0.22 + smoothed * (0.55 + 0.45 * phase);
+        const pct = Math.max(18, Math.min(92, Math.round(energy * baseWeights[i] * 100)));
+        bar.style.height = `${pct}%`;
+      }
+    };
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [state, muted, draftPaused, isListeningPaused, inputAnalyserRef, outputAnalyserRef]);
+
+  const isMutedListening = muted && state === "listening";
+  const isPausedOrb = isListeningPaused || state === "blocked";
+
+  return (
+    <div
+      aria-hidden="true"
+      className="relative flex h-12 w-12 shrink-0 items-center justify-center"
+    >
+      {/* Outer reactive RMS halo */}
+      <span
+        ref={haloRef}
+        className={`absolute inset-0 rounded-full transition-colors ${state === "thinking" || state === "connecting" ? "fg-voice-orb-pulse" : ""}`}
+        style={{
+          background: isPausedOrb ? "var(--fg-text-dim)" : "var(--fg-accent)",
+          opacity: 0.22,
+        }}
+      />
+      {/* Inner talking bubble */}
+      <span
+        ref={coreRef}
+        className="relative flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition-colors"
+        style={{
+          background: isPausedOrb
+            ? "var(--fg-elevated)"
+            : "var(--fg-accent)",
+          color: isPausedOrb ? "var(--fg-text-muted)" : "var(--fg-accent-text)",
+          border: isPausedOrb ? "1px solid var(--fg-panel-border)" : undefined,
+        }}
+      >
+        {isMutedListening ? (
+          micOffIcon
+        ) : draftPaused && state === "listening" ? (
+          pauseIcon
+        ) : (
+          <span className="flex h-5 items-center gap-[2.5px]">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <span
+                key={i}
+                ref={(el) => { barsRef.current[i] = el; }}
+                className="w-[2.5px] rounded-full bg-current transition-[height] duration-75"
+                style={{ height: i === 2 ? "60%" : i === 1 || i === 3 ? "42%" : "24%" }}
+              />
+            ))}
+          </span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function statusHeading(
+  state: VoiceState,
+  muted: boolean,
+  draftPaused: boolean,
+  heardSpeech: boolean,
+  hasDraft: boolean,
+  cadence: VoiceCadence,
+  mode: "dictate" | "live",
+  liveSuspended: boolean,
+  agentName?: string,
+): string {
+  if (state === "connecting") return mode === "live" ? "Connecting Live…" : "Connecting…";
+  if (state === "blocked") return "Waiting for your choice";
+  if (mode === "live") {
+    if (liveSuspended) return "Live paused";
+    if (state === "listening") {
+      if (muted) return "Mic muted";
+      if (cadence === "manual") return "Live · Manual";
+      return heardSpeech ? "Listening…" : "Live · Listening";
+    }
+    if (state === "thinking") return "Thinking…";
+    if (state === "speaking") return agentName ? `${agentName} is speaking` : "Speaking…";
+    return "Live voice";
+  }
+  if (state === "listening") {
+    if (muted) return "Mic muted";
+    if (draftPaused) return "Ramble paused";
+    if (cadence === "manual") return heardSpeech || hasDraft ? "Listening… tap Send when done" : "Listening…";
+    return heardSpeech ? "Listening… pause to send" : hasDraft ? "Listening… draft ready" : "Listening…";
+  }
+  if (state === "thinking") return "Thinking…";
+  if (state === "speaking") return agentName ? `${agentName} is speaking` : "Speaking…";
+  return "Voice chat";
+}
+
+function pillStatusLabel(state: VoiceState, muted: boolean, draftPaused: boolean, agentName?: string): string {
+  if (state === "connecting") return "Connecting…";
+  if (state === "blocked") return "Waiting for choice";
+  if (state === "listening") return muted ? "Mic muted" : draftPaused ? "Ramble paused" : "Listening…";
+  if (state === "thinking") return "Thinking…";
+  if (state === "speaking") return agentName ? `${agentName} is speaking` : "Speaking…";
+  return "Voice chat";
+}
+
+export function VoiceOrbDock({
+  voice,
+  agentName,
+}: {
+  voice: ComposerVoice;
+  agentName?: string;
+}) {
+  if (!voice.active || voice.pausedAway) return null;
+  return <VoiceOrbDockActive agentName={agentName} voice={voice} />;
+}
+
+function VoiceOrbDockActive({
+  voice,
+  agentName,
+}: {
+  voice: ComposerVoice;
+  agentName?: string;
+}) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const draftScrollRef = useRef<HTMLDivElement | null>(null);
+  const popoverVisible = settingsOpen;
+
+  useEffect(() => {
+    const el = draftScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [voice.draftText, voice.interimText, voice.transcribingDraft]);
+
+  useEffect(() => {
+    if (!popoverVisible) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setSettingsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [popoverVisible]);
+
+  const isLive = voice.prefs.mode === "live";
+  const hasDraft = !isLive && voice.draftText.length > 0;
+  const interimText = !isLive ? (voice.interimText || "") : "";
+  const hasInterim = interimText.length > 0;
+  const showDraftPreview = !isLive && (hasDraft || hasInterim || voice.transcribingDraft || voice.draftPaused);
+  const liveUserText = isLive ? (voice.liveUserTranscript || "") : "";
+  const liveAssistantText = isLive ? (voice.liveAssistantTranscript || "") : "";
+  const showLiveTranscript = isLive && (liveUserText.length > 0 || liveAssistantText.length > 0);
+  const pendingDecision = isLive ? (voice.pendingDecision ?? null) : null;
+  const hasCancelableWork = !isLive && (hasDraft || hasInterim || voice.draftPaused || voice.transcribingDraft || voice.heardSpeech);
+  const heading = statusHeading(
+    voice.state,
+    voice.muted,
+    voice.draftPaused,
+    voice.heardSpeech,
+    hasDraft || hasInterim,
+    voice.prefs.cadence,
+    voice.prefs.mode,
+    Boolean(voice.liveSuspended),
+    agentName,
+  );
+  const canLiveSendNow =
+    isLive &&
+    voice.prefs.cadence === "manual" &&
+    Boolean(voice.liveConnected) &&
+    !voice.liveSuspended &&
+    !voice.muted &&
+    voice.state === "listening";
+  const canSendNow =
+    canLiveSendNow ||
+    (!isLive && voice.state === "listening" && (!voice.muted || hasDraft || hasInterim || voice.transcribingDraft || voice.draftPaused));
+  const canPauseResume = !isLive && voice.state === "listening" && (!voice.muted || voice.draftPaused);
+  const canBargeIn = voice.state === "speaking" || voice.state === "thinking";
+  const canReconnectLive = isLive && Boolean(voice.liveSuspended);
+  const highlightSend =
+    canLiveSendNow || voice.heardSpeech || hasDraft || hasInterim || voice.transcribingDraft || voice.draftPaused;
+  const showBatchBadge = !isLive && voice.activeDictateEngine === "batch";
+  const defaultCaption = isLive
+    ? voice.liveSuspended
+      ? "Paused to save minutes — tap Reconnect to resume."
+      : voice.muted
+        ? "Mic muted — tap the mic button to speak."
+        : voice.prefs.cadence === "manual"
+          ? "Manual mode — tap Send when finished speaking."
+          : voice.prefs.voiceBargeIn
+            ? "Full-duplex live conversation — interrupt anytime."
+            : "Full-duplex live conversation — tap Stop to interrupt."
+    : voice.muted
+      ? "Click the mic button to resume."
+      : voice.draftPaused
+        ? "Paused — tap Resume to continue or Send when ready."
+        : voice.prefs.cadence === "manual"
+          ? "Manual mode — tap Send when finished speaking."
+          : "Speak naturally, or type below at any time.";
+
+  return (
+    <div ref={rootRef} className="relative mx-auto mb-2 max-w-3xl">
+      {popoverVisible && (
+        <div
+          aria-label="Voice settings"
+          className="absolute bottom-full right-0 z-30 mb-2 max-h-[70vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border p-3.5 shadow-lg"
+          role="dialog"
+          style={{
+            background: "var(--fg-panel)",
+            borderColor: "var(--fg-panel-border)",
+          }}
+        >
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold tracking-wide" style={{ color: "var(--fg-text)" }}>
+              Voice settings
+            </span>
+            <button
+              aria-label="Close voice settings"
+              className="rounded-full p-1 transition hover:opacity-75"
+              onClick={() => setSettingsOpen(false)}
+              style={{ color: "var(--fg-text-muted)" }}
+              type="button"
+            >
+              {Icons.close}
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                Voice mode
+              </div>
+              <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Voice mode">
+                <button
+                  aria-pressed={voice.prefs.mode === "dictate"}
+                  className="flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition hover:opacity-85"
+                  onClick={() => voice.updatePrefs({ mode: "dictate" })}
+                  style={
+                    voice.prefs.mode === "dictate"
+                      ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                      : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                  }
+                  type="button"
+                >
+                  <span>Dictate</span>
+                  <span className="text-[10px] opacity-85">Verbatim ramble</span>
+                </button>
+                <button
+                  aria-pressed={voice.prefs.mode === "live"}
+                  className="flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition hover:opacity-85"
+                  onClick={() => voice.updatePrefs({ mode: "live" })}
+                  style={
+                    voice.prefs.mode === "live"
+                      ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                      : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                  }
+                  type="button"
+                >
+                  <span>Live</span>
+                  <span className="text-[10px] opacity-85">Speech-to-speech</span>
+                </button>
+              </div>
+            </div>
+
+            {isLive ? (
+              <>
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                    Pause before replying
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Pause before replying">
+                    {LIVE_CADENCE_OPTIONS.map((opt) => {
+                      const selected = voice.prefs.cadence === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={selected}
+                          className="flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ cadence: opt.id })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          <span>{opt.label}</span>
+                          <span className="text-[10px] opacity-80">{opt.detail}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                    Mic environment
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Mic environment">
+                    {LIVE_SENSITIVITY_OPTIONS.map((opt) => {
+                      const selected = voice.prefs.liveSensitivity === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={selected}
+                          className="flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ liveSensitivity: opt.id })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          <span>{opt.label}</span>
+                          <span className="text-[10px] opacity-80">{opt.detail}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                      Voice interrupt
+                    </div>
+                    <div className="text-[10px]" style={{ color: "var(--fg-text-dim)" }}>
+                      Talk to cut in during playback
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-1" role="group" aria-label="Voice interrupt">
+                    {([true, false] as const).map((val) => {
+                      const selected = voice.prefs.voiceBargeIn === val;
+                      return (
+                        <button
+                          key={String(val)}
+                          aria-pressed={selected}
+                          className="rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ voiceBargeIn: val })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          {val ? "On" : "Off"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div
+                  className="rounded-xl border px-2.5 py-2 text-[11px]"
+                  style={{
+                    background: "var(--fg-elevated)",
+                    borderColor: "var(--fg-panel-border)",
+                    color: "var(--fg-text-secondary)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span style={{ color: "var(--fg-text-muted)" }}>Realtime model</span>
+                    <span className="font-mono text-[10px] font-medium" style={{ color: "var(--fg-text)" }}>
+                      {voice.liveModel || "gpt-realtime-2.1-mini"}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span style={{ color: "var(--fg-text-muted)" }}>Voice</span>
+                    <span className="font-mono text-[10px] font-medium" style={{ color: "var(--fg-text)" }}>
+                      {voice.liveVoice || "marin"}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                    Transcription
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Transcription engine">
+                    {DICTATE_ENGINE_OPTIONS.map((opt) => {
+                      const selected = voice.prefs.dictateEngine === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={selected}
+                          className="flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ dictateEngine: opt.id })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          <span>{opt.label}</span>
+                          <span className="text-[10px] opacity-80">{opt.detail}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                    Pause cadence
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Pause cadence">
+                    {CADENCE_OPTIONS.map((opt) => {
+                      const selected = voice.prefs.cadence === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={selected}
+                          className="flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ cadence: opt.id })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          <span>{opt.label}</span>
+                          <span className="text-[10px] opacity-80">{opt.detail}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                      Voice interrupt
+                    </div>
+                    <div className="text-[10px]" style={{ color: "var(--fg-text-dim)" }}>
+                      Talk to cut in during playback
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-1" role="group" aria-label="Voice interrupt">
+                    {([true, false] as const).map((val) => {
+                      const selected = voice.prefs.voiceBargeIn === val;
+                      return (
+                        <button
+                          key={String(val)}
+                          aria-pressed={selected}
+                          className="rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ voiceBargeIn: val })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          {val ? "On" : "Off"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                      Thinking cue
+                    </div>
+                    <div className="text-[10px]" style={{ color: "var(--fg-text-dim)" }}>
+                      Brief acknowledgment while working
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-1" role="group" aria-label="Thinking cue">
+                    {RESPONSE_STYLE_OPTIONS.map((opt) => {
+                      const selected = voice.prefs.responseStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          aria-pressed={selected}
+                          className="rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-85"
+                          onClick={() => voice.updatePrefs({ responseStyle: opt.id })}
+                          style={
+                            selected
+                              ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                              : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                          }
+                          type="button"
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium" style={{ color: "var(--fg-text-muted)" }}>
+                  Audio cues
+                </div>
+                <div className="text-[10px]" style={{ color: "var(--fg-text-dim)" }}>
+                  Subtle chimes for ready, sent &amp; pause
+                </div>
+              </div>
+              <div className="flex shrink-0 gap-1" role="group" aria-label="Audio cues">
+                {([true, false] as const).map((val) => {
+                  const selected = voice.prefs.earcons === val;
+                  return (
+                    <button
+                      key={String(val)}
+                      aria-pressed={selected}
+                      className="rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                      onClick={() => voice.updatePrefs({ earcons: val })}
+                      style={
+                        selected
+                          ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                          : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                      }
+                      type="button"
+                    >
+                      {val ? "On" : "Off"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div
+        aria-label="Voice chat"
+        className="overflow-hidden rounded-2xl border shadow-sm transition-colors"
+        role="region"
+        style={{
+          background: "var(--fg-panel)",
+          borderColor: voice.error ? "var(--fg-error-border, #fecaca)" : "var(--fg-accent-subtle-border, var(--fg-panel-border))",
+        }}
+      >
+        {showDraftPreview && (
+          <div
+            aria-label="Live verbatim draft"
+            className="border-b px-3.5 py-2 md:px-4"
+            style={{
+              background: "var(--fg-elevated)",
+              borderColor: "var(--fg-panel-border)",
+            }}
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-text-dim)" }}>
+                  Draft
+                </span>
+                {voice.draftPaused && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{ background: "var(--fg-panel)", color: "var(--fg-text-muted)" }}
+                  >
+                    Paused
+                  </span>
+                )}
+              </div>
+              {hasInterim && !voice.draftPaused ? (
+                <span className="text-[10px] font-medium" style={{ color: "var(--fg-accent)" }}>
+                  Live…
+                </span>
+              ) : voice.transcribingDraft ? (
+                <span className="text-[10px] font-medium" style={{ color: "var(--fg-accent)" }}>
+                  Transcribing…
+                </span>
+              ) : null}
+            </div>
+            <div
+              ref={draftScrollRef}
+              aria-live="polite"
+              className="max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed"
+              style={{ color: hasDraft ? "var(--fg-text)" : "var(--fg-text-muted)" }}
+            >
+              {hasDraft || hasInterim ? (
+                <>
+                  {hasDraft && <span>{voice.draftText}</span>}
+                  {hasDraft && hasInterim && " "}
+                  {hasInterim && (
+                    <span style={{ color: "var(--fg-text-muted)" }}>{interimText}</span>
+                  )}
+                </>
+              ) : voice.transcribingDraft ? (
+                "Transcribing segment…"
+              ) : (
+                "Paused — tap Resume to keep speaking."
+              )}
+            </div>
+          </div>
+        )}
+
+        {showLiveTranscript && (
+          <div
+            aria-label="Live voice transcript"
+            className="border-b px-3.5 py-2 md:px-4"
+            style={{
+              background: "var(--fg-elevated)",
+              borderColor: "var(--fg-panel-border)",
+            }}
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-text-dim)" }}>
+                Live transcript
+              </span>
+              {voice.state === "speaking" && (
+                <span className="text-[10px] font-medium" style={{ color: "var(--fg-accent)" }}>
+                  Speaking…
+                </span>
+              )}
+            </div>
+            <div aria-live="polite" className="max-h-24 space-y-1 overflow-y-auto text-xs leading-relaxed">
+              {liveUserText && (
+                <p style={{ color: "var(--fg-text-muted)" }}>
+                  <span className="font-semibold" style={{ color: "var(--fg-text-secondary)" }}>You: </span>
+                  {liveUserText}
+                </p>
+              )}
+              {liveAssistantText && (
+                <p style={{ color: "var(--fg-text)" }}>
+                  <span className="font-semibold" style={{ color: "var(--fg-accent)" }}>{agentName || "Assistant"}: </span>
+                  {liveAssistantText}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {pendingDecision && (
+          <div
+            aria-label="Confirm voice decision"
+            className="flex flex-wrap items-center justify-between gap-2.5 border-b px-3.5 py-2.5 md:px-4"
+            role="status"
+            style={{
+              background: "var(--fg-accent-subtle, var(--fg-elevated))",
+              borderColor: "var(--fg-accent)",
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: "var(--fg-text)" }}>
+                <span
+                  className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                  style={{ background: "var(--fg-accent)", color: "var(--fg-accent-text)" }}
+                >
+                  #{pendingDecision.seq}
+                </span>
+                <span className="truncate">{pendingDecision.title}</span>
+              </div>
+              <p className="mt-0.5 truncate text-xs" style={{ color: "var(--fg-text-secondary)" }}>
+                Option {pendingDecision.chosenIndex + 1}: <strong>{pendingDecision.optionLabel}</strong>
+              </p>
+              <p className="text-[10px]" style={{ color: "var(--fg-text-muted)" }}>
+                Say &ldquo;yes&rdquo; or tap Confirm
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                aria-label="Confirm voice decision"
+                className="rounded-full px-3.5 py-1.5 text-xs font-semibold transition hover:opacity-90"
+                onClick={() => { void voice.confirmPendingDecision?.(); }}
+                style={{
+                  background: "var(--fg-accent)",
+                  color: "var(--fg-accent-text)",
+                }}
+                type="button"
+              >
+                Confirm
+              </button>
+              <button
+                aria-label="Cancel voice decision"
+                className="rounded-full border px-3 py-1.5 text-xs font-medium transition hover:opacity-80"
+                onClick={() => voice.cancelPendingDecision?.()}
+                style={{
+                  background: "var(--fg-panel)",
+                  borderColor: "var(--fg-panel-border)",
+                  color: "var(--fg-text-secondary)",
+                }}
+                type="button"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2.5 px-3.5 py-2.5 md:px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <TalkingOrb
+              draftPaused={voice.draftPaused}
+              inputAnalyserRef={voice.inputAnalyserRef}
+              muted={voice.muted || Boolean(voice.liveSuspended)}
+              outputAnalyserRef={voice.outputAnalyserRef}
+              state={voice.state}
+            />
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-xs font-semibold tracking-wide" style={{ color: "var(--fg-text)" }}>
+                  {heading}
+                </span>
+                <div
+                  aria-label="Switch voice mode"
+                  className="inline-flex shrink-0 items-center rounded-full border p-0.5"
+                  role="group"
+                  style={{
+                    background: "var(--fg-elevated)",
+                    borderColor: "var(--fg-panel-border)",
+                  }}
+                >
+                  <button
+                    aria-pressed={!isLive}
+                    className="rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none transition"
+                    onClick={() => voice.updatePrefs({ mode: "dictate" })}
+                    style={
+                      !isLive
+                        ? { background: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                        : { color: "var(--fg-text-muted)" }
+                    }
+                    type="button"
+                  >
+                    Dictate
+                  </button>
+                  <button
+                    aria-pressed={isLive}
+                    className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none transition"
+                    onClick={() => voice.updatePrefs({ mode: "live" })}
+                    style={
+                      isLive
+                        ? { background: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                        : { color: "var(--fg-text-muted)" }
+                    }
+                    type="button"
+                  >
+                    {isLive && !voice.liveSuspended && !voice.muted && (
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-1.5 w-1.5 rounded-full bg-current fg-voice-dot-pulse"
+                      />
+                    )}
+                    <span>Live</span>
+                  </button>
+                </div>
+                {showBatchBadge && (
+                  <span
+                    className="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                    style={{
+                      background: "var(--fg-elevated)",
+                      borderColor: "var(--fg-panel-border)",
+                      color: "var(--fg-text-dim)",
+                    }}
+                    title="Using batch transcription"
+                  >
+                    Batch
+                  </span>
+                )}
+                {!isLive && voice.state === "listening" && !voice.muted && !voice.draftPaused && voice.heardSpeech && (
+                  <span
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ background: "var(--fg-accent)" }}
+                  />
+                )}
+              </div>
+              {voice.error ? (
+                <p className="mt-0.5 truncate text-xs" role="alert" style={{ color: "var(--fg-error-text, #ef4444)" }} title={voice.error}>
+                  {voice.error}
+                </p>
+              ) : (
+                <p aria-live="polite" className="mt-0.5 truncate text-xs" style={{ color: "var(--fg-text-muted)" }} title={voice.caption || undefined}>
+                  {voice.caption || defaultCaption}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                aria-label={voice.muted ? "Unmute microphone" : "Mute microphone"}
+                aria-pressed={voice.muted}
+                className="flex h-9 w-9 items-center justify-center rounded-full border transition hover:opacity-80 sm:h-8 sm:w-8"
+                onClick={voice.toggleMute}
+                style={
+                  voice.muted
+                    ? { background: "var(--fg-error-bg)", borderColor: "var(--fg-error-border)", color: "var(--fg-error-text)" }
+                    : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                }
+                title={voice.muted ? "Unmute microphone" : "Mute microphone"}
+                type="button"
+              >
+                {voice.muted ? micOffIcon : micOnIcon}
+              </button>
+
+              <button
+                aria-expanded={popoverVisible}
+                aria-haspopup="dialog"
+                aria-label="Voice settings"
+                className="flex h-9 w-9 items-center justify-center rounded-full border transition hover:opacity-80 sm:h-8 sm:w-8"
+                onClick={() => setSettingsOpen((open) => !open)}
+                style={
+                  popoverVisible
+                    ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                    : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                }
+                title="Voice settings"
+                type="button"
+              >
+                {slidersIcon}
+              </button>
+
+              <button
+                aria-label="End voice chat"
+                className="flex h-9 w-9 items-center justify-center rounded-full border transition hover:opacity-80 sm:h-8 sm:w-8"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  voice.stop();
+                }}
+                style={{
+                  background: "var(--fg-elevated)",
+                  borderColor: "var(--fg-panel-border)",
+                  color: "var(--fg-text-muted)",
+                }}
+                title="End voice chat"
+                type="button"
+              >
+                {Icons.close}
+              </button>
+            </div>
+          </div>
+
+          {(canSendNow || canPauseResume || canBargeIn || canReconnectLive) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {canReconnectLive && (
+                <button
+                  aria-label="Reconnect live voice"
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition hover:opacity-85 sm:h-8 sm:flex-none"
+                  onClick={() => { void voice.reconnectLive?.(); }}
+                  style={{
+                    background: "var(--fg-accent)",
+                    borderColor: "var(--fg-accent)",
+                    color: "var(--fg-accent-text)",
+                  }}
+                  type="button"
+                >
+                  {resumeIcon}
+                  <span>Reconnect</span>
+                </button>
+              )}
+              {canSendNow && (
+                <button
+                  aria-label="Send voice turn now"
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition hover:opacity-85 sm:h-8 sm:flex-none"
+                  onClick={voice.sendNow}
+                  style={
+                    highlightSend
+                      ? { background: "var(--fg-accent)", borderColor: "var(--fg-accent)", color: "var(--fg-accent-text)" }
+                      : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                  }
+                  title={isLive ? "Send now" : "Send now (submit verbatim)"}
+                  type="button"
+                >
+                  {sendArrowIcon}
+                  <span>Send</span>
+                </button>
+              )}
+
+              {canPauseResume && (
+                <button
+                  aria-label={voice.draftPaused ? "Resume ramble" : "Pause ramble"}
+                  aria-pressed={voice.draftPaused}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition hover:opacity-85 sm:h-8 sm:flex-none"
+                  onClick={voice.draftPaused ? voice.resumeRamble : voice.pauseRamble}
+                  style={
+                    voice.draftPaused
+                      ? { background: "var(--fg-accent-subtle, var(--fg-elevated))", borderColor: "var(--fg-accent)", color: "var(--fg-text)" }
+                      : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+                  }
+                  title={voice.draftPaused ? "Resume and keep appending to draft" : "Pause ramble without sending"}
+                  type="button"
+                >
+                  {voice.draftPaused ? resumeIcon : pauseIcon}
+                  <span>{voice.draftPaused ? "Resume" : "Pause"}</span>
+                </button>
+              )}
+
+              {voice.state === "listening" && hasCancelableWork && (
+                <button
+                  aria-label="Cancel voice draft"
+                  className="flex h-11 items-center justify-center gap-1 rounded-full border px-3.5 text-xs font-medium transition hover:opacity-85 sm:h-8"
+                  onClick={voice.cancelDraft}
+                  style={{
+                    background: "var(--fg-elevated)",
+                    borderColor: "var(--fg-panel-border)",
+                    color: "var(--fg-text-secondary)",
+                  }}
+                  title="Discard current draft"
+                  type="button"
+                >
+                  <span>Cancel</span>
+                </button>
+              )}
+
+              {canBargeIn && (
+                <button
+                  aria-label={voice.state === "speaking" ? "Stop speaking" : "Stop response"}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border px-4 text-xs font-medium transition hover:opacity-85 sm:h-8 sm:flex-none"
+                  onClick={() => voice.bargeIn()}
+                  style={{
+                    background: "var(--fg-stop-bg)",
+                    borderColor: "var(--fg-stop-border)",
+                    color: "var(--fg-stop-text)",
+                  }}
+                  title={voice.state === "speaking" ? "Stop speaking and listen" : "Stop and listen"}
+                  type="button"
+                >
+                  {Icons.stop}
+                  <span>Stop</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact floating Voice Mode indicator shown at the bottom of the app while voice
+ * stays live on a non-chat view or paused while browsing another chat thread.
+ */
+export function FloatingVoicePill({
+  voice,
+  threadTitle,
+  agentName,
+  onReturnToChat,
+  inline = false,
+  bottomOffset,
+}: {
+  voice: ComposerVoice;
+  threadTitle: string;
+  agentName?: string;
+  onReturnToChat: () => void;
+  /** Render inline directly above a chat composer (when paused on another chat) instead of fixed floating. */
+  inline?: boolean;
+  /** Custom fixed `bottom` CSS value to clear MobileTabs on mobile viewports. */
+  bottomOffset?: string;
+}) {
+  if (!voice.active) return null;
+
+  const isPaused = voice.pausedAway;
+  const statusText = isPaused ? "Voice paused" : pillStatusLabel(voice.state, voice.muted, voice.draftPaused, agentName);
+  const pulseDot = !isPaused && !voice.muted && !voice.draftPaused && voice.state !== "blocked";
+
+  return (
+    <div
+      aria-label={isPaused ? "Voice chat paused" : "Voice chat active"}
+      className={
+        inline
+          ? "mx-auto mb-2 flex max-w-3xl items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2 shadow-sm"
+          : "fixed left-1/2 z-[44] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2.5 rounded-full border px-3.5 py-2 shadow-lg"
+      }
+      role="region"
+      style={{
+        ...(inline ? {} : { bottom: bottomOffset ?? "1rem" }),
+        background: "var(--fg-panel)",
+        borderColor: isPaused ? "var(--fg-panel-border)" : "var(--fg-accent-subtle-border, var(--fg-panel-border))",
+      }}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span
+          aria-hidden="true"
+          className={`h-2.5 w-2.5 shrink-0 rounded-full ${pulseDot ? "fg-voice-dot-pulse" : ""}`}
+          style={{
+            background: isPaused || voice.muted || voice.state === "blocked" ? "var(--fg-text-dim)" : "var(--fg-accent)",
+          }}
+        />
+        <div className="flex min-w-0 items-center gap-1.5 text-xs">
+          <span className="shrink-0 font-semibold" style={{ color: "var(--fg-text)" }}>
+            {statusText}
+          </span>
+          <span aria-hidden="true" style={{ color: "var(--fg-text-dim)" }}>·</span>
+          <span className={inline ? "truncate" : "max-w-[14rem] truncate"} style={{ color: "var(--fg-text-muted)" }} title={threadTitle}>
+            {threadTitle}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          className="flex h-7 items-center rounded-full px-2.5 text-xs font-medium transition hover:opacity-85"
+          onClick={onReturnToChat}
+          style={{
+            background: "var(--fg-accent)",
+            color: "var(--fg-accent-text)",
+          }}
+          type="button"
+        >
+          {isPaused ? "Return" : "Return to chat"}
+        </button>
+
+        {!isPaused && (
+          <button
+            aria-label={voice.muted ? "Unmute microphone" : "Mute microphone"}
+            aria-pressed={voice.muted}
+            className="flex h-7 w-7 items-center justify-center rounded-full border transition hover:opacity-80"
+            onClick={voice.toggleMute}
+            style={
+              voice.muted
+                ? { background: "var(--fg-error-bg)", borderColor: "var(--fg-error-border)", color: "var(--fg-error-text)" }
+                : { background: "var(--fg-elevated)", borderColor: "var(--fg-panel-border)", color: "var(--fg-text-secondary)" }
+            }
+            title={voice.muted ? "Unmute microphone" : "Mute microphone"}
+            type="button"
+          >
+            {voice.muted ? micOffIcon : micOnIcon}
+          </button>
+        )}
+
+        <button
+          aria-label="End voice chat"
+          className="flex h-7 items-center gap-1 rounded-full border px-2 text-xs font-medium transition hover:opacity-80"
+          onClick={voice.stop}
+          style={{
+            background: "var(--fg-elevated)",
+            borderColor: "var(--fg-panel-border)",
+            color: "var(--fg-text-muted)",
+          }}
+          title="End voice chat"
+          type="button"
+        >
+          {Icons.close}
+          <span className="hidden sm:inline">End</span>
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,28 @@
+[Unit]
+Description=Stranger Agents Gateway (chat-platform daemon)
+After=network.target
+
+[Service]
+Type=simple
+User=agents
+Group=agents
+WorkingDirectory=/srv/agents/plugins/gateway
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=10
+
+Environment=NODE_ENV=production
+EnvironmentFile=-/etc/agents-gateway.env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agents-gateway
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/agents/plugins/gateway
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

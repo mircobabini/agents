@@ -1,0 +1,41 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --fg: #1a1a1a; --muted: #666; --bg: #fff; --border: #ddd; --accent: #2f6fde; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #eee; --muted: #aaa; --bg: #1e1e1e; --border: #444; --accent: #7aa7ff; } }
+  body { margin: 0; width: 300px; font: 13px/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { padding: 12px; display: grid; gap: 10px; }
+  h1 { font-size: 13px; margin: 0; }
+  p { margin: 0; color: var(--muted); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #999; margin-right: 6px; }
+  .dot.connected { background: #2e9d4f; } .dot.denied, .dot.offline { background: #d14b3a; } .dot.connecting { background: #d9a400; }
+  button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.link { border: 0; padding: 0; background: none; color: var(--muted); text-decoration: underline; }
+  textarea { width: 100%; box-sizing: border-box; height: 64px; font: 11px monospace; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+  .error { color: #d14b3a; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row"><h1>Stranger Agents</h1><span id="status"><span class="dot"></span>…</span></div>
+  <section id="pair" hidden>
+    <p>Open the Browser view in Stranger Agents, choose <b>Connect My Chrome…</b>, and paste the code here.</p>
+    <textarea id="code" placeholder="Pairing code" spellcheck="false"></textarea>
+    <button class="primary" id="pairBtn">Connect</button>
+  </section>
+  <section id="share" hidden>
+    <p id="shareText"></p>
+    <button class="primary" id="shareBtn"></button>
+    <p>While a tab is shared, Chrome shows a "started debugging this browser" bar. Clicking Cancel there stops sharing.</p>
+    <div class="row"><span id="server"></span><button class="link" id="unpairBtn">Disconnect</button></div>
+  </section>
+  <p class="error" id="error" hidden></p>
+</main>
+<script src="popup.js" type="module"></script>
+</body>
+</html>

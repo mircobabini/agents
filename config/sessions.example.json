@@ -1,0 +1,62 @@
+{
+  "harnesses": [
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "kind": "claude",
+      "default": "claude-sonnet-x",
+      "models": [
+        { "id": "claude-sonnet-x", "label": "Sonnet" },
+        { "id": "claude-opus-x", "label": "Opus", "context_window": 1000000 }
+      ],
+      "args": ["--model", "{model}"],
+      "skipPermissionsArgs": ["--dangerously-skip-permissions"]
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "kind": "codex",
+      "models": [],
+      "args": ["-m", "{model}"],
+      "skipPermissionsArgs": ["--dangerously-bypass-approvals-and-sandbox"]
+    },
+    {
+      "id": "pi",
+      "label": "pi",
+      "kind": "pi",
+      "models": [
+        { "id": "acme-coder", "label": "Acme Coder", "args": ["--provider", "acme", "--model", "acme-coder"] }
+      ],
+      "args": ["--model", "{model}"]
+    },
+    {
+      "id": "agy",
+      "label": "Antigravity",
+      "kind": "agy",
+      "default": "gemini-4-neon-high",
+      "models": [
+        { "id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)" },
+        { "id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)" },
+        { "id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)" },
+        { "id": "gemini-helium-high", "label": "Gemini Helium (High)" },
+        { "id": "gemini-helium-xhigh", "label": "Gemini Helium (XHigh)" },
+        { "id": "gemini-helium-medium", "label": "Gemini Helium (Medium)" },
+        { "id": "gemini-helium-low", "label": "Gemini Helium (Low)" }
+      ],
+      "args": ["--model", "{model}"],
+      "skipPermissionsArgs": ["--dangerously-skip-permissions"]
+    },
+    { "id": "shell", "label": "Shell", "kind": null }
+  ],
+  "servers": {
+    "build-box": {
+      "url": "http://10.0.0.12:7717",
+      "keyEnv": "HERDR_BUILD_BOX_KEY",
+      "claudeProjectsDir": "/home/acme/.claude/projects",
+      "codexSessionsDir": "/home/acme/.codex/sessions",
+      "piSessionsDir": "/home/acme/.pi/agent/sessions",
+      "agySessionsDir": "/home/acme/.gemini/antigravity-cli/brain",
+      "defaultCwd": "/home/acme"
+    }
+  }
+}

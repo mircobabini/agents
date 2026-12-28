@@ -1,0 +1,113 @@
+# Deployment-specific overlay template. Copy to deployment.local.yaml and
+# edit for your install. The live file is gitignored; this .example is
+# tracked and shows the shape with placeholders.
+#
+# Merged on top of deployment.yaml at load time (deep merge, arrays
+# replaced). The base file defines structure (ACL tiers, profile types,
+# platform defaults); this overlay supplies the specifics.
+#
+# Token values live in .env (also gitignored). The overlay references env
+# var names like `${SLACK_BOT_TOKEN}`, not the tokens themselves.
+
+platforms:
+  slack:
+    workspaces:
+      # One entry per Slack workspace this deployment serves. The `id` is
+      # an arbitrary slug used in ACL bindings and slack_ids maps; tokens
+      # resolve from env at start.
+      - id: example_workspace
+        bot_token: ${EXAMPLE_WORKSPACE_SLACK_BOT_TOKEN:-}
+        app_token: ${EXAMPLE_WORKSPACE_SLACK_APP_TOKEN:-}
+
+  walkie:
+    channels:
+      # 1:1 peer channel — every inbound is implicitly addressed to the bot.
+      - id: example-peer-channel
+        secret_env: WALKIE_EXAMPLE_PEER_SECRET
+        peer: example-peer-id
+        kind: peer
+        enabled: true
+      # Group channel — bot only engages on explicit @-mention.
+      - id: example-group-channel
+        secret_env: WALKIE_EXAMPLE_GROUP_SECRET
+        kind: group
+        enabled: false
+    # relay:
+    #   enabled: true
+    #   platform: ember              # "slack" (default) or "ember" / registered messenger
+    #   workspace: ember
+    #   channel: "<dm-room-or-channel-id>"
+
+  # x:
+  #   enabled: true
+  #   workspace: x
+  #   token_file_env: X_TOKEN_FILE # created once via `node scripts/x-oauth-login.mjs`
+  #   access_mode: following       # "allowlist" (safe default), "following", or "public"
+  #   allowed_user_ids_env: X_ALLOWED_USER_IDS
+  #   poll_interval_seconds: 60
+  #   allow_urls_in_replies: false # avoids X's $0.20/post link rate
+  #   max_replies_per_user_per_hour: 5
+  #   max_replies_per_unfollowed_user_per_hour: 1
+  #   max_replies_per_hour: 30
+  #   dms:
+  #     enabled: true
+  #     access_mode: following     # only reply to DMs from accounts the bot follows
+  #   relay:
+  #     enabled: true
+  #     platform: ember            # "slack" (default) or "ember"
+  #     workspace: ember
+  #     channel: "<dm-room-or-channel-id>"
+
+acl:
+  workspaces:
+    example_workspace:
+      default_group: chat       # unknown user fallback
+      members:
+        # someone: elevated
+      # Slack DMs and group DMs: only these profiles (plus admins) get a turn;
+      # everyone else gets refusal_message with no model call. Omit to allow all.
+      # dms:
+      #   allowed_profiles: [elevated]
+      #   refusal_message: "I only answer in public channels."
+      # Tools denied per conversation type (public, private, group_dm, dm).
+      # Deny-only; a message with an unknown type counts as public.
+      # channel_types:
+      #   public:
+      #     deny_tools: [search_tickets]
+      # Show the Model/Tier footer only in these channels (names or IDs). Omit to show it everywhere.
+      # model_footer_channels: [bot-debug, C_TEST_001]
+    walkie-p2p:
+      default_group: chat
+      members:
+        # example-peer-id: trusted_dev
+
+people:
+  # Add one entry per person (or peer agent) the deployment knows about.
+  # `admin: true` is global across every workspace and platform.
+  #
+  # example_admin:
+  #   emails:
+  #     - admin@example.com
+  #   slack_ids:
+  #     example_workspace: U_ADMIN_ID
+  #   admin: true
+  #
+  # example_ember_user:
+  #   ember_ids:
+  #     ember: "<ember user id>"
+  #   admin: false
+  #
+  # example_peer_agent:
+  #   walkie_ids:
+  #     example-peer-channel: example-peer-id
+  #   admin: false
+  #
+  # example_x_user:
+  #   x_ids:
+  #     global: "1234567890"
+  #   admin: true
+
+  # Legacy fallback for unrecognized senders. Leave as-is unless migrating
+  # from an older config shape.
+  slack_users:
+    by_email: {}

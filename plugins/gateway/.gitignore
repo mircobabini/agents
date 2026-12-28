@@ -1,0 +1,23 @@
+.env
+.env.*
+!.env.example
+node_modules/
+npm-debug.log*
+data/
+
+# Deployment-specific config overlay (per-deployment people, workspaces,
+# channels, ACL bindings). The .yaml.example is tracked; the live .yaml
+# is not.
+config/deployments/*/deployment.local.yaml
+!config/deployments/*/deployment.local.yaml.example
+
+# Walkie daemon runtime state (pid/sock/log)
+.walkie/
+
+# Replay fixtures contain real Slack conversation content — never commit.
+tests/fixtures/*-replay-*
+!tests/fixtures/*-replay-synthetic-v[0-9].json
+tests/fixtures/*-slack-benchmark-*.json
+
+# never track a hoist/symlink named node_modules
+node_modules

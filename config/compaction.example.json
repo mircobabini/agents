@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "compactOnColdCache": false,
+  "cacheTtlMs": {
+    "anthropic": 300000,
+    "openai": 600000,
+    "openai-compatible": 1800000,
+    "default": 300000
+  },
+  "model": "auto",
+  "reserveTokens": 16384,
+  "keepRecentTokens": 20000,
+  "highWaterRatio": 0.7
+}

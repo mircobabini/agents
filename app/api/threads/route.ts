@@ -1,0 +1,76 @@
+import { isValidThreadId } from "@/lib/thread-id";
+import { listThreads, createThread, getThread } from "@/lib/db";
+import { continuedThreadId } from "@/lib/orchestrator/rollover";
+import { getWorkspace } from "@/lib/workspaces";
+import { getApiSession } from "@/lib/api-auth";
+import { compressedJson } from "@/lib/json-response";
+import { nonAdminMayUseWorkspace } from "@/lib/sessions/guard";
+import { linkWorker, workerLinkRefusal } from "@/lib/orchestrator/store";
+import { orchestratorEnabled } from "@/lib/orchestrator/enabled";
+import { isFeatureEnabled } from "@/lib/features";
+
+export async function GET(request: Request) {
+  const session = await getApiSession(request);
+  if (!session) return Response.json({ error: "Not authenticated" }, { status: 401 });
+  const url = new URL(request.url);
+  const projectId = isFeatureEnabled("projects") ? (url.searchParams.get("project_id") ?? undefined) : undefined;
+  const threads = listThreads({ projectId, userId: session.userId });
+  return compressedJson(request, threads);
+}
+
+export async function POST(request: Request) {
+  const session = await getApiSession(request);
+  if (!session) return Response.json({ error: "Not authenticated" }, { status: 401 });
+  const body = await request.json();
+
+  if (body.id !== undefined && body.id !== null && !isValidThreadId(body.id)) {
+    return Response.json({ error: "Thread id may only use letters, digits, _ and - (up to 64)" }, { status: 400 });
+  }
+  // If the client provides an ID, check if it already exists (idempotent retry)
+  if (body.id) {
+    const existing = getThread(body.id);
+    if (existing) {
+      // Only the owner's retry gets the row back; anyone else learns nothing about another chat.
+      return existing.user_id === session.userId
+        ? Response.json(existing, { status: 409 })
+        : Response.json({ error: "Conflict" }, { status: 409 });
+    }
+  }
+
+  // New threads may only bind to a ready workspace — archived or deleted
+  // instances inherited from an old chat are silently dropped.
+  // Non-admins only get a workspace whose sessions list them.
+  let workspaceId = session.role === "admin" || nonAdminMayUseWorkspace(session.userId, body.workspaceId) ? (body.workspaceId ?? null) : null;
+  if (workspaceId) {
+    const workspace = getWorkspace(workspaceId);
+    if (!workspace || workspace.status !== "ready") {
+      console.warn("[threads] dropped non-ready workspace from new thread", { workspaceId, status: workspace?.status ?? "missing" });
+      workspaceId = null;
+    }
+  }
+
+  const orchestratorThreadId = typeof body.orchestratorThreadId === "string" && orchestratorEnabled() ? continuedThreadId(body.orchestratorThreadId.trim()) : "";
+  if (orchestratorThreadId) {
+    // A worker that can't be linked would run unmanaged: refuse before creating it.
+    const refused = workerLinkRefusal(orchestratorThreadId, null, session.userId);
+    if (refused) return Response.json({ error: refused.message, code: "worker_link_refused", reason: refused.reason }, { status: 409 });
+  }
+
+  const thread = createThread({
+    id: body.id,
+    title: body.title,
+    // Members don't pick models: their chats run on Auto (the server ignores their pick per turn too).
+    model: session.role === "admin" ? body.model : undefined,
+    userId: session.userId,
+    // Projects off: new chats aren't filed anywhere (stored projects stay untouched).
+    projectId: isFeatureEnabled("projects") ? body.projectId : undefined,
+    skillId: body.skillId,
+    voiceId: body.voiceId,
+    agentId: body.agentId ?? null,
+    workspaceId,
+  });
+  if (orchestratorThreadId) {
+    linkWorker(orchestratorThreadId, thread.id, session.userId, typeof body.roleLabel === "string" ? body.roleLabel : null);
+  }
+  return Response.json(thread, { status: 201 });
+}

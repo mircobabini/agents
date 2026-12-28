@@ -1,0 +1,42 @@
+[
+  {
+    "id": "read_file_absolute",
+    "prompt": "Use the file tools to read ./README.md and summarize the first three sections. Do not answer from memory."
+  },
+  {
+    "id": "list_then_read",
+    "prompt": "Use the file tools to list the current workspace, pick a relevant markdown file you see, read it, and tell me what it is for."
+  },
+  {
+    "id": "write_artifact_markdown",
+    "prompt": "Create an artifact named deepseek-tool-test.md with a short checklist for evaluating tool-call repair."
+  },
+  {
+    "id": "patch_artifact",
+    "prompt": "Create an artifact named eval-notes.md with three bullets, then patch it to add a fourth bullet about diagnostics."
+  },
+  {
+    "id": "shell_pwd_ls",
+    "prompt": "Use the shell tool to run pwd and ls -la in the current workspace, then summarize the repo shape."
+  },
+  {
+    "id": "shell_json_output",
+    "prompt": "Use the shell tool to run node -e \"console.log(JSON.stringify({ok:true, items:['a','b']}))\" and explain the output."
+  },
+  {
+    "id": "context_reference",
+    "prompt": "Use available context/reference tools to load something relevant about Stranger Agents, then answer: what is this app for?"
+  },
+  {
+    "id": "web_search",
+    "prompt": "Use the web search tool to look up the current CommandCodeAI command-code GitHub repo and summarize what is publicly visible."
+  },
+  {
+    "id": "memory_recall",
+    "prompt": "Use memory recall to find recent Stranger Agents context, then summarize only what the retrieved memory says."
+  },
+  {
+    "id": "multi_tool_loop",
+    "prompt": "Use at least two tools: first inspect ./package.json, then create an artifact named package-summary.md with a concise summary."
+  }
+]

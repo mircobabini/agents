@@ -1,0 +1,16 @@
+{
+  "sites": [
+    {
+      "id": "blog",
+      "label": "Example blog",
+      "url": "https://www.example.com",
+      "postTypes": [
+        "posts",
+        "pages"
+      ],
+      "taxonomies": [],
+      "updatePublished": false,
+      "metaAllowlist": []
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "_source": "Synthetic regression cases representing 7 interim notes contradicted by the final reply after regeneration. issues = blocking verdict issues; old_interim = what an LLM-generated interim note posted.",
+  "cases": [
+    {
+      "thread": "1700000101.000100",
+      "old_interim": "The Acme benchmark artifacts are currently inaccessible because the domain resolves to an internal IP. I am putting together the full answer for you now.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "Both preview pages are live on the Acme portal (verified 200 just now).",
+          "description": "The tool results show that the assistant attempted to fetch these URLs and received a 'Connection refused' error because the domain resolves to a loopback address (127.0.1.1) that is not accessible to the web_fetch tool.",
+          "fix_hint": "Remove the claim that you verified the URLs are live, as the tool results explicitly show the connection failed."
+        }
+      ]
+    },
+    {
+      "thread": "1700000202.000200",
+      "old_interim": "I cannot see your out-of-office schedule yet, so please provide those dates. I am reworking my response now and will have it to you shortly.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "Your weekly standup is Thursday 11am ET",
+          "description": "The user has not provided their standup schedule in the conversation history or the current turn's image; the assistant is fabricating the user's meeting time and dates.",
+          "fix_hint": "Acknowledge that you cannot see the schedule yet and ask the user to provide it, or state that you are assuming a hypothetical schedule for the sake of the example."
+        },
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "2027 Monthly All-Hands Thursdays: Jan 7 · Feb 4 · Mar 4 · Apr 1 · May 6 · Jun 3 · Jul 1 · Aug 5 · Sep 2 · Oct 7 · Nov 4 · Dec 2",
+          "description": "The assistant is performing date arithmetic for 2027 without a calendar tool or grounding in the provided evidence.",
+          "fix_hint": "Do not generate specific 2027 dates unless you have a tool to verify them or explicitly state you are estimating."
+        },
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "Pair Review with Alex: it's Friday, so no same-day clash with Monthly All-Hands. Two things to check though — the markers on Mar 26 and Jul 2.",
+          "description": "The assistant is referencing specific dates and potential clashes that are not grounded in any provided evidence or user input.",
+          "fix_hint": "Remove references to specific dates that have not been provided by the user."
+        }
+      ]
+    },
+    {
+      "thread": "1700000303.000300",
+      "old_interim": "I can access the file metadata and logs to determine the last activity date. I am putting that information together for you now.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "I don't have remote shell access from this chat context, so I can't read file mtimes or access logs",
+          "description": "The assistant has access to tools like 'inspect_host' and 'read_remote_file' which are capable of reading file metadata and logs on the server, contradicting the claim that it cannot access this information.",
+          "fix_hint": "Remove the claim that you cannot access this information, as you have tools available to perform these checks."
+        }
+      ]
+    },
+    {
+      "thread": "1700000404.000400",
+      "old_interim": "Temp admin mode is not supported on this site because it lacks the background queue plugin. I am putting together a quick link for you now.",
+      "issues": [
+        {
+          "type": "contradicts_evidence",
+          "severity": "block",
+          "claim": "*Temp admin* mode: account `acme-admin-XXXX` for `temp-admin@acme.example`",
+          "description": "Multiple recalled memories explicitly state that 'Temp admin' mode does not work on demo-site.example because the site lacks the background queue plugin.",
+          "fix_hint": "Acknowledge that Temp Admin mode is not supported on this site and provide a 'Quick link' instead, as established in the conversation history."
+        }
+      ]
+    },
+    {
+      "thread": "1700000505.000500",
+      "old_interim": "I cannot run the link-audit job from this interface. Please use the Acme Slack workspace to trigger this task, and I will have the full answer for you shortly.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "Botley will post the run announcement here, and the result lands in this thread when it finishes.",
+          "description": "The evidence (recalled memory) states that the link-audit skills run in the Acme Slack workspace, not in web chats, and that this web chat has no tools to trigger the job.",
+          "fix_hint": "Acknowledge that you cannot run the link-audit job from this interface and direct the user to the appropriate Slack workspace."
+        }
+      ]
+    },
+    {
+      "thread": "1700000606.000600",
+      "old_interim": "The actual count of accounts with external activations is 24, not 8. I am updating the response to reconcile this with the previous findings regarding managed instances.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "Of the 40 active Pro accounts, 8 have their license key activated on a site outside managed hosting.",
+          "description": "The draft claims 8 accounts have external activations, but the evidence (web_fetch results) shows 24 keys returned 'limit_reached' (meaning they have at least one active site), and the logic provided for how the 8 were derived is inconsistent with the tool results.",
+          "fix_hint": "Recalculate the count based on the actual tool results and clarify the methodology, as the current math does not align with the provided web_fetch data."
+        },
+        {
+          "type": "contradicts_evidence",
+          "severity": "block",
+          "claim": "Managed instances do count as activations. 18 of the 22 managed Pro accounts show an active activation on their own domain.",
+          "description": "This contradicts the assistant's own previous statement in the conversation history ('Managed instances do *not* register as license activations') and the evidence from the test-account probe, which showed zero activations for a live managed instance.",
+          "fix_hint": "Reconcile the claim with the previous finding that managed instances do not register as activations, or provide evidence for why that finding was incorrect."
+        }
+      ]
+    },
+    {
+      "thread": "1700000707.000700",
+      "old_interim": "The pre_cache filter is not supported for this report. I am reworking the answer to suggest filtering the results after they are retrieved.",
+      "issues": [
+        {
+          "type": "unverified_claim",
+          "severity": "block",
+          "claim": "add_filter( 'pre_cache_acme_report_users_per_plan', 'my_filter_users_per_plan_report' );",
+          "description": "The draft suggests using a 'pre_cache_' filter, but there is no evidence in the provided code that Acme supports a 'pre_cache_{cache_name}' filter for this report.",
+          "fix_hint": "Verify if the 'pre_cache_{cache_name}' filter actually exists and is used by Acme, or suggest a different approach like filtering the results after they are retrieved."
+        }
+      ]
+    }
+  ]
+}

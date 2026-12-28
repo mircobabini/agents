@@ -1,0 +1,26 @@
+[
+  {
+    "id": "slate",
+    "name": "Slate",
+    "description": "Storyboard, worldbuilding binder, and multi-track timeline editor.",
+    "url": "https://app-host.tail00000.ts.net:3880",
+    "healthUrl": "http://127.0.0.1:3880/api/health",
+    "icon": "film",
+    "category": "Video",
+    "allowedRoles": ["admin"],
+    "embed": true,
+    "pinnedToRail": false
+  },
+  {
+    "id": "haystack",
+    "name": "Haystack",
+    "description": "Image pool, look exploration, and visual reference search.",
+    "url": "https://haystack.example.com",
+    "healthUrl": "http://127.0.0.1:3870/api/health",
+    "icon": "eye",
+    "category": "Media",
+    "allowedRoles": ["admin"],
+    "embed": true,
+    "pinnedToRail": false
+  }
+]

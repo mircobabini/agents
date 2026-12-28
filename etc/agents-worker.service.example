@@ -1,0 +1,36 @@
+# Stranger Agents job worker — example systemd *user* unit.
+#
+# A user unit (not a system unit) because worker/jail/jail-run.sh starts each
+# job in its own `systemd-run --user --scope` with CPU/memory caps.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp etc/agents-worker.service.example ~/.config/systemd/user/agents-worker.service
+#   cp etc/agents-worker.env.example ~/.config/agents-worker.env && chmod 600 ~/.config/agents-worker.env
+#   # edit WorkingDirectory below and the env file, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now agents-worker
+#   loginctl enable-linger "$USER"   # keep it running without a login session
+#
+# Stop/restart is graceful: the worker stops claiming, gives running jobs
+# WORKER_GRACE_MS to finish, then stops them and reports them orphaned so the
+# app requeues them (claude jobs resume their session on the next attempt).
+# Keep TimeoutStopSec above WORKER_GRACE_MS + WORKER_KILL_GRACE_MS.
+
+[Unit]
+Description=Stranger Agents job worker
+After=network-online.target
+
+[Service]
+Type=simple
+# Path to your Stranger Agents checkout (placeholder).
+WorkingDirectory=%h/stranger-agents
+EnvironmentFile=%h/.config/agents-worker.env
+ExecStart=/usr/bin/node bin/agents-worker.mjs
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=150
+
+[Install]
+WantedBy=default.target
