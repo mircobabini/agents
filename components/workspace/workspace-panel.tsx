@@ -106,7 +106,7 @@ export function WorkspaceViewMenu({
             {typeof v.badge === "number" && v.badge > 0 && (
               <span
                 className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none tabular-nums"
-                style={{ background: "var(--fg-state-attention)", color: "#FFFFFF" }}
+                style={{ background: "var(--fg-state-attention)", color: "var(--fg-state-attention-text)" }}
               >
                 {v.badge > 9 ? "9+" : v.badge}
               </span>

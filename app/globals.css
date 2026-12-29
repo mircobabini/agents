@@ -53,48 +53,54 @@ body {
   --fg-elevated-border: #DDD8D1;
   --fg-text: #2C2520;
   --fg-text-secondary: #5C534A;
-  --fg-text-muted: #8C857D;
-  --fg-text-dim: #B5AFA8;
-  --fg-accent: #B8845A;
+  --fg-text-muted: #665F58;
+  --fg-text-dim: #706A64;
+  --fg-accent: #916036;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #F5EDE4;
   --fg-accent-subtle-border: #D9C4AD;
-  --fg-accent-subtle-text: #96693F;
+  --fg-accent-subtle-text: #8F6238;
   --fg-accent-badge-bg: #F0E5D8;
-  --fg-accent-badge-text: #8B6035;
+  --fg-accent-badge-text: #895E33;
   --fg-user-bg: #F5EDE4;
   --fg-user-border: #D9C4AD;
-  --fg-user-label: #8B6D4E;
+  --fg-user-label: #846647;
   --fg-assistant-bg: #FFFFFF;
   --fg-assistant-border: #E5E0DA;
   --fg-tool-bg: #F7F5F2;
   --fg-tool-border: #E5E0DA;
-  --fg-tool-icon: #B8845A;
-  --fg-tool-text: #8C857D;
+  --fg-tool-icon: #B48056;
+  --fg-tool-text: #756F67;
   --fg-error-bg: #FEF2F2;
   --fg-error-border: #FECACA;
-  --fg-error-text: #DC2626;
+  --fg-error-text: #D51C20;
   --fg-stop-bg: #F7F5F2;
   --fg-stop-border: #DDD8D1;
   --fg-stop-text: #5C534A;
   --fg-stop-hover-bg: #FEF2F2;
   --fg-stop-hover-border: #FECACA;
-  --fg-stop-hover-text: #DC2626;
+  --fg-stop-hover-text: #D92223;
   --fg-scroll-bg: #FFFFFF;
   --fg-scroll-border: #DDD8D1;
   --fg-scroll-text: #5C534A;
   --fg-scroll-shadow: 0 2px 8px rgba(0,0,0,0.08);
-  --fg-brand-label: #96693F;
+  --fg-brand-label: #93663C;
   --fg-dashed-border: #DDD8D1;
   --fg-dashed-bg: #FAF8F6;
-  --fg-placeholder: #B5AFA8;
+  --fg-placeholder: #756F69;
   --fg-input-bg: #FFFFFF;
   --fg-input-text: #2C2520;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #E0620A;
+  --fg-state-attention: #B44C01;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #066D2E;
+  --fg-warning-text: #904D02;
+  --fg-info-text: #1451D8;
+  --fg-control-border: #8C8781;
 }
 
 /* ─── Scheme: Mocha — Dark (warm brown, the original dark look) ─── */
@@ -107,8 +113,8 @@ body {
   --fg-elevated-border: #3A3028;
   --fg-text: #F0EBE3;
   --fg-text-secondary: #B5ADA3;
-  --fg-text-muted: #7D756C;
-  --fg-text-dim: #524B44;
+  --fg-text-muted: #9E968C;
+  --fg-text-dim: #908981;
   --fg-accent: #F0C06E;
   --fg-accent-text: #1A1510;
   --fg-accent-subtle-bg: #2A2118;
@@ -141,7 +147,7 @@ body {
   --fg-brand-label: #D4A54A;
   --fg-dashed-border: #3A3028;
   --fg-dashed-bg: #18130F;
-  --fg-placeholder: #5C534A;
+  --fg-placeholder: #8C8379;
   --fg-input-bg: #110E0B;
   --fg-input-text: #F0EBE3;
   --fg-composer-bg: var(--fg-page-bg);
@@ -149,6 +155,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #FF7442;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #60A5FA;
+  --fg-control-border: #766B62;
 }
 
 /* ─── Scheme: Lift Off — Light (cool blues & indigo) ─── */
@@ -160,9 +172,9 @@ body {
   --fg-elevated-border: #D6DFED;
   --fg-text: #1A2332;
   --fg-text-secondary: #3D4F65;
-  --fg-text-muted: #6B7D93;
-  --fg-text-dim: #9DAAB9;
-  --fg-accent: #466DD8;
+  --fg-text-muted: #516277;
+  --fg-text-dim: #626E7C;
+  --fg-accent: #4066D1;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #EBF0FC;
   --fg-accent-subtle-border: #B8CAF0;
@@ -177,16 +189,16 @@ body {
   --fg-tool-bg: #F5F7FB;
   --fg-tool-border: #D6DFED;
   --fg-tool-icon: #466DD8;
-  --fg-tool-text: #6B7D93;
+  --fg-tool-text: #617288;
   --fg-error-bg: #FEF2F2;
   --fg-error-border: #FECACA;
-  --fg-error-text: #DC2626;
+  --fg-error-text: #D71E21;
   --fg-stop-bg: #F5F7FB;
   --fg-stop-border: #D6DFED;
   --fg-stop-text: #3D4F65;
   --fg-stop-hover-bg: #FEF2F2;
   --fg-stop-hover-border: #FECACA;
-  --fg-stop-hover-text: #DC2626;
+  --fg-stop-hover-text: #D92223;
   --fg-scroll-bg: #FFFFFF;
   --fg-scroll-border: #D6DFED;
   --fg-scroll-text: #3D4F65;
@@ -194,14 +206,20 @@ body {
   --fg-brand-label: #3456A8;
   --fg-dashed-border: #D6DFED;
   --fg-dashed-bg: #F8FAFD;
-  --fg-placeholder: #9DAAB9;
+  --fg-placeholder: #667280;
   --fg-input-bg: #FFFFFF;
   --fg-input-text: #1A2332;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #D9730D;
+  --fg-state-attention: #AA5805;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #006E2D;
+  --fg-warning-text: #914E03;
+  --fg-info-text: #1653DA;
+  --fg-control-border: #828A97;
 }
 
 /* ─── Scheme: Lift Off — Dark (cool blues, dark mode) ─── */
@@ -214,7 +232,7 @@ body {
   --fg-text: #F8FAFC;
   --fg-text-secondary: #D3DCE7;
   --fg-text-muted: #A0AFC2;
-  --fg-text-dim: #7889A0;
+  --fg-text-dim: #7A8BA2;
   --fg-accent: #8AA8F5;
   --fg-accent-text: #0A0E14;
   --fg-accent-subtle-bg: #182040;
@@ -255,6 +273,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #F28C28;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #60A5FA;
+  --fg-control-border: #5E6D86;
 }
 
 /* ─── Scheme: Cash Money — Light (teal, green & orange) ─── */
@@ -266,9 +290,9 @@ body {
   --fg-elevated-border: #DBEBED;
   --fg-text: #0C3D54;
   --fg-text-secondary: #1A688B;
-  --fg-text-muted: #5A8090;
-  --fg-text-dim: #9BB5C0;
-  --fg-accent: #658B24;
+  --fg-text-muted: #426777;
+  --fg-text-dim: #59717B;
+  --fg-accent: #547905;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #F0F5E6;
   --fg-accent-subtle-border: #B8D480;
@@ -282,17 +306,17 @@ body {
   --fg-assistant-border: #DBEBED;
   --fg-tool-bg: #F5F8FA;
   --fg-tool-border: #DBEBED;
-  --fg-tool-icon: #E87102;
-  --fg-tool-text: #5A8090;
+  --fg-tool-icon: #DE6D09;
+  --fg-tool-text: #507686;
   --fg-error-bg: #FEF2F2;
   --fg-error-border: #FECACA;
-  --fg-error-text: #DC2626;
+  --fg-error-text: #D71E21;
   --fg-stop-bg: #F5F8FA;
   --fg-stop-border: #DBEBED;
   --fg-stop-text: #1A688B;
   --fg-stop-hover-bg: #FEF2F2;
   --fg-stop-hover-border: #FECACA;
-  --fg-stop-hover-text: #DC2626;
+  --fg-stop-hover-text: #D92223;
   --fg-scroll-bg: #FFFFFF;
   --fg-scroll-border: #DBEBED;
   --fg-scroll-text: #1A688B;
@@ -300,14 +324,20 @@ body {
   --fg-brand-label: #0C3D54;
   --fg-dashed-border: #DBEBED;
   --fg-dashed-bg: #F8FBFC;
-  --fg-placeholder: #9BB5C0;
+  --fg-placeholder: #5D757F;
   --fg-input-bg: #FFFFFF;
   --fg-input-text: #0C3D54;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #D9730D;
+  --fg-state-attention: #AA5805;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #03702F;
+  --fg-warning-text: #924F05;
+  --fg-info-text: #1754DC;
+  --fg-control-border: #7D8C8E;
 }
 
 /* ─── Scheme: Cash Money — Dark (teal, green & orange, dark mode) ─── */
@@ -319,8 +349,8 @@ body {
   --fg-elevated-border: #1A3A4E;
   --fg-text: #E0EDF2;
   --fg-text-secondary: #A0C4D4;
-  --fg-text-muted: #5A8090;
-  --fg-text-dim: #2E5668;
+  --fg-text-muted: #7CA3B3;
+  --fg-text-dim: #6B95A8;
   --fg-accent: #8AB840;
   --fg-accent-text: #0A1820;
   --fg-accent-subtle-bg: #162818;
@@ -336,7 +366,7 @@ body {
   --fg-tool-bg: #0B1A28;
   --fg-tool-border: #162E40;
   --fg-tool-icon: #F89406;
-  --fg-tool-text: #5A8090;
+  --fg-tool-text: #628898;
   --fg-error-bg: #2A1515;
   --fg-error-border: #5C2020;
   --fg-error-text: #FCA5A5;
@@ -353,7 +383,7 @@ body {
   --fg-brand-label: #8AB840;
   --fg-dashed-border: #1A3A4E;
   --fg-dashed-bg: #0B1A28;
-  --fg-placeholder: #2E5668;
+  --fg-placeholder: #658EA2;
   --fg-input-bg: #081420;
   --fg-input-text: #E0EDF2;
   --fg-composer-bg: var(--fg-page-bg);
@@ -361,6 +391,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #F28C28;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #60A5FA;
+  --fg-control-border: #56778D;
 }
 
 /* ─── Scheme: Send It — Light (bold blue & blaze orange) ─── */
@@ -372,8 +408,8 @@ body {
   --fg-elevated-border: #D8DCE4;
   --fg-text: #1B2E43;
   --fg-text-secondary: #3A4F68;
-  --fg-text-muted: #737F90;
-  --fg-text-dim: #A8B0BC;
+  --fg-text-muted: #546070;
+  --fg-text-dim: #636B76;
   --fg-accent: #0B328E;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #E8ECF6;
@@ -389,16 +425,16 @@ body {
   --fg-tool-bg: #F9FAFC;
   --fg-tool-border: #D8DCE4;
   --fg-tool-icon: #E55B10;
-  --fg-tool-text: #737F90;
+  --fg-tool-text: #677384;
   --fg-error-bg: #FEF2F2;
   --fg-error-border: #FECACA;
-  --fg-error-text: #DC2626;
+  --fg-error-text: #D71E21;
   --fg-stop-bg: #F9FAFC;
   --fg-stop-border: #D8DCE4;
   --fg-stop-text: #3A4F68;
   --fg-stop-hover-bg: #FEF2F2;
   --fg-stop-hover-border: #FECACA;
-  --fg-stop-hover-text: #DC2626;
+  --fg-stop-hover-text: #D92223;
   --fg-scroll-bg: #FFFFFF;
   --fg-scroll-border: #D8DCE4;
   --fg-scroll-text: #3A4F68;
@@ -406,14 +442,20 @@ body {
   --fg-brand-label: #0B328E;
   --fg-dashed-border: #D8DCE4;
   --fg-dashed-bg: #FAFAFC;
-  --fg-placeholder: #A8B0BC;
+  --fg-placeholder: #6C737F;
   --fg-input-bg: #FFFFFF;
   --fg-input-text: #1B2E43;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #D9730D;
+  --fg-state-attention: #AA5805;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #026C2D;
+  --fg-warning-text: #8F4C00;
+  --fg-info-text: #1450D7;
+  --fg-control-border: #858990;
 }
 
 /* ─── Scheme: Send It — Dark (bold blue & blaze orange, dark mode) ─── */
@@ -425,9 +467,9 @@ body {
   --fg-elevated-border: #1E3450;
   --fg-text: #E4E8F0;
   --fg-text-secondary: #A8B8D0;
-  --fg-text-muted: #687890;
-  --fg-text-dim: #384860;
-  --fg-accent: #4A78E0;
+  --fg-text-muted: #8D9EB7;
+  --fg-text-dim: #7E90AB;
+  --fg-accent: #5B8BF5;
   --fg-accent-text: #0E1A2A;
   --fg-accent-subtle-bg: #142050;
   --fg-accent-subtle-border: #283E78;
@@ -436,13 +478,13 @@ body {
   --fg-accent-badge-text: #6A94F0;
   --fg-user-bg: #0A1220;
   --fg-user-border: #162848;
-  --fg-user-label: #4A78E0;
+  --fg-user-label: #4B79E1;
   --fg-assistant-bg: #142236;
   --fg-assistant-border: #1A2E48;
   --fg-tool-bg: #101C30;
   --fg-tool-border: #1A2E48;
   --fg-tool-icon: #F0803A;
-  --fg-tool-text: #687890;
+  --fg-tool-text: #75869E;
   --fg-error-bg: #2A1515;
   --fg-error-border: #5C2020;
   --fg-error-text: #FCA5A5;
@@ -456,10 +498,10 @@ body {
   --fg-scroll-border: #284060;
   --fg-scroll-text: #C8D4E4;
   --fg-scroll-shadow: 0 4px 12px rgba(0,0,0,0.4);
-  --fg-brand-label: #4A78E0;
+  --fg-brand-label: #5585EE;
   --fg-dashed-border: #1E3450;
   --fg-dashed-bg: #101C30;
-  --fg-placeholder: #384860;
+  --fg-placeholder: #788AA5;
   --fg-input-bg: #0A1220;
   --fg-input-text: #E4E8F0;
   --fg-composer-bg: var(--fg-page-bg);
@@ -467,6 +509,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #F28C28;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #61A6FB;
+  --fg-control-border: #5C7595;
 }
 
 /* ─── Scheme: Most Mac — Light (pool at 4pm: sun-bleached tile, chlorine blue, a coral towel on the deck) ─── */
@@ -478,9 +526,9 @@ body {
   --fg-elevated-border: #C9DADF;
   --fg-text: #11202B;
   --fg-text-secondary: #3B5161;
-  --fg-text-muted: #637886;
-  --fg-text-dim: #A3B4BE;
-  --fg-accent: #C2452C;
+  --fg-text-muted: #4E6370;
+  --fg-text-dim: #5E6E77;
+  --fg-accent: #BE4128;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #FCEBE5;
   --fg-accent-subtle-border: #F0BBAA;
@@ -495,7 +543,7 @@ body {
   --fg-tool-bg: #EFF5F6;
   --fg-tool-border: #D3E1E5;
   --fg-tool-icon: #1F7A78;
-  --fg-tool-text: #637886;
+  --fg-tool-text: #5D7280;
   --fg-error-bg: #FDF0F3;
   --fg-error-border: #F5C2CE;
   --fg-error-text: #B4233F;
@@ -512,14 +560,20 @@ body {
   --fg-brand-label: #A63A24;
   --fg-dashed-border: #C9DADF;
   --fg-dashed-bg: #F5F9FA;
-  --fg-placeholder: #8DA0AC;
+  --fg-placeholder: #5F717D;
   --fg-input-bg: #FBFDFD;
   --fg-input-text: #11202B;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #A86B00;
+  --fg-state-attention: #965F00;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #066D2E;
+  --fg-warning-text: #904D02;
+  --fg-info-text: #1552D9;
+  --fg-control-border: #79898E;
 }
 
 /* ─── Scheme: Most Mac — Dark (pool at 2am: deep water, aqua underlight, coral glow from the studio window) ─── */
@@ -531,8 +585,8 @@ body {
   --fg-elevated-border: #2A3E55;
   --fg-text: #E9F1F4;
   --fg-text-secondary: #A7B9C6;
-  --fg-text-muted: #6E8597;
-  --fg-text-dim: #43566A;
+  --fg-text-muted: #8098AA;
+  --fg-text-dim: #758A9F;
   --fg-accent: #FF8F73;
   --fg-accent-text: #1A0D0A;
   --fg-accent-subtle-bg: #23191F;
@@ -565,7 +619,7 @@ body {
   --fg-brand-label: #FF8F73;
   --fg-dashed-border: #22344A;
   --fg-dashed-bg: #09111A;
-  --fg-placeholder: #4D6378;
+  --fg-placeholder: #6E859B;
   --fg-input-bg: #081019;
   --fg-input-text: #E9F1F4;
   --fg-composer-bg: var(--fg-page-bg);
@@ -573,6 +627,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #F2B33D;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #60A5FA;
+  --fg-control-border: #596E88;
 }
 
 /* ─── Scheme: Fine Print — Light (ink on warm paper; no hue except errors) ─── */
@@ -584,8 +644,8 @@ body {
   --fg-elevated-border: #D6D4CD;
   --fg-text: #111111;
   --fg-text-secondary: #3D3D3B;
-  --fg-text-muted: #6B6A66;
-  --fg-text-dim: #9A9893;
+  --fg-text-muted: #5D5C59;
+  --fg-text-dim: #696863;
   --fg-accent: #111111;
   --fg-accent-text: #FFFFFF;
   --fg-accent-subtle-bg: #E9E8E3;
@@ -618,14 +678,20 @@ body {
   --fg-brand-label: #111111;
   --fg-dashed-border: #D6D4CD;
   --fg-dashed-bg: #FAF9F6;
-  --fg-placeholder: #9A9893;
+  --fg-placeholder: #716F6A;
   --fg-input-bg: #FFFFFF;
   --fg-input-text: #111111;
   --fg-composer-bg: var(--fg-page-bg);
   color-scheme: light;
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
-  --fg-state-attention: #D9730D;
+  --fg-state-attention: #A65606;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #FFFFFF;
+  --fg-success-text: #06692C;
+  --fg-warning-text: #8B4A02;
+  --fg-info-text: #104DD4;
+  --fg-control-border: #888780;
 }
 
 /* ─── Scheme: Fine Print — Dark (chalk on graphite) ─── */
@@ -637,8 +703,8 @@ body {
   --fg-elevated-border: #2E2E2E;
   --fg-text: #F2F2F0;
   --fg-text-secondary: #C4C4C0;
-  --fg-text-muted: #8E8E8A;
-  --fg-text-dim: #5E5E5B;
+  --fg-text-muted: #9B9B97;
+  --fg-text-dim: #8E8E8B;
   --fg-accent: #F2F2F0;
   --fg-accent-text: #111111;
   --fg-accent-subtle-bg: #262626;
@@ -671,7 +737,7 @@ body {
   --fg-brand-label: #F2F2F0;
   --fg-dashed-border: #2E2E2E;
   --fg-dashed-bg: #0F0F0F;
-  --fg-placeholder: #5E5E5B;
+  --fg-placeholder: #81817D;
   --fg-input-bg: #0B0B0B;
   --fg-input-text: #F2F2F0;
   --fg-composer-bg: var(--fg-page-bg);
@@ -679,6 +745,12 @@ body {
   /* Inbox state outlines: quiet working gray, one attention color tuned away from the accent. */
   --fg-state-working: var(--fg-text-muted);
   --fg-state-attention: #F28C28;
+  /* Status text, and borders that identify a form control. */
+  --fg-state-attention-text: #1A1208;
+  --fg-success-text: #4ADE80;
+  --fg-warning-text: #FBBF24;
+  --fg-info-text: #60A5FA;
+  --fg-control-border: #696969;
 }
 
 @theme inline {
