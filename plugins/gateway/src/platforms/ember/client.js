@@ -5,7 +5,7 @@ import { resolveEmberUserProfile, getProfileDefinition } from "../../config/reso
 import { handleTurn } from "../../runtime/turn-handler.js";
 import { isDmAllowed } from "../../runtime/acl.js";
 import { classifyErrorMessage, detectStopCommand } from "../../runtime/thread-utils.js";
-import { classifyUploadPaths, filterUploadPaths } from "../../runtime/upload-paths.js";
+import { readVerifiedUpload, screenUploadPaths, uploadDisplayName } from "../../runtime/upload-paths.js";
 import { getOrCreateConversationSession, getWatchedThread, sqliteTimestamp, stopWatchingThread, storeMessage, trackSessionActivity } from "../../history/store.js";
 import { getThreadHistory } from "../../history/messages.js";
 import { buildAssistantTurnMetadata } from "../../history/tool-trace.js";
@@ -997,8 +997,7 @@ export class EmberClient {
     const uploadable = [];
     if (uploadPaths.length) {
       if (!delivery.peerTrigger && (resolution.permissionLevel === "admin" || profile?.can_upload_files === true)) {
-        const { allowed, denied } = filterUploadPaths(uploadPaths, { allowedRoots: this.deployment.uploads?.allowed_roots });
-        const { valid, missing } = classifyUploadPaths(allowed);
+        const { valid, missing, denied } = screenUploadPaths(uploadPaths, { allowedRoots: this.deployment.uploads?.allowed_roots });
         uploadable.push(...valid);
         for (const { path } of denied) notes.push(`_Attachment skipped: \`${basename(path)}\` is not in an allowed upload location._`);
         for (const path of missing) notes.push(`_Attachment failed: \`${basename(path)}\` was referenced but doesn't exist on disk._`);
@@ -1022,7 +1021,8 @@ export class EmberClient {
     }
     for (const path of uploadable) {
       try {
-        await poster.upload(path);
+        // One file in memory at a time, read from a verified fd (see openVerifiedUpload).
+        await poster.upload(path, { data: readVerifiedUpload(path), name: uploadDisplayName(path) });
       } catch (err) {
         this.logger.error?.(`[agents-gateway][ember] upload failed room=${channelId} file=${basename(path)}: ${err.message}`);
       }

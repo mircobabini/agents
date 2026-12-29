@@ -6,7 +6,7 @@ import { createWorkerOfKind, resolveWorkerKind } from "./workers/index.js";
 import { resolveCommand } from "./workers/exec.js";
 import { loadSkill } from "./discover.js";
 import { getJobs } from "./registry.js";
-import { isSkillCacheEnabled, getCachePath, readCache, writeCache } from "./cache.js";
+import { isSkillCacheEnabled, getCachePath, readCache, writeCache, cacheFilesDir } from "./cache.js";
 import { postSkillOutput } from "./output.js";
 import { claudeConfigDir, collectProgress, createProgressState, formatProgressLines, formatProgressNote, progressSettings, trackTranscript } from "./progress.js";
 import { createWatchdog, wantsWatchdog, watchdogSettings } from "./watchdog.js";
@@ -376,8 +376,13 @@ export async function start(args) {
   const { REFRESH: _r, ...workflowParams } = params;
 
   const cacheDir = join(deployment?.skills?.cache_dir || "data/skill-cache");
+  const uploadRoots = deployment?.uploads?.allowed_roots;
   const cacheEnabled = isSkillCacheEnabled(frontmatter);
   const cachePath = cacheEnabled ? getCachePath(skillName, workflowParams, cacheDir) : null;
+  // Cached replays attach the copies writeCache made for this entry, which
+  // already passed the upload filter; allow only that entry's dir on top of
+  // the deployment's roots (never all of files/, which may hold legacy copies).
+  const cacheUploadRoots = cachePath ? [cacheFilesDir(cachePath, cacheDir)] : [];
 
   if (cacheEnabled && !refresh && cachePath) {
     const cached = readCache(cachePath);
@@ -390,7 +395,7 @@ export async function start(args) {
           await postSkillOutput({
             client, channelId, threadTs,
             rawOutput: cached.rawOutput, frontmatter, skillName, params: workflowParams, platform,
-            allowedRoots: deployment?.uploads?.allowed_roots,
+            allowedRoots: uploadRoots, extraRoots: cacheUploadRoots,
           });
         } catch (err) {
           console.error(`[skills] cache replay failed: ${err.message}`);
@@ -736,12 +741,12 @@ export async function start(args) {
           console.warn(`[skills] ${skillName} validation: ${warnings.join("; ")}`);
         }
         if (cacheEnabled && cachePath) {
-          writeCache(cachePath, rawOutput, cacheDir);
+          writeCache(cachePath, rawOutput, cacheDir, { allowedRoots: uploadRoots });
         }
         await postSkillOutput({
           client, channelId, threadTs,
           rawOutput, frontmatter, skillName, params: workflowParams, platform,
-          allowedRoots: deployment?.uploads?.allowed_roots,
+          allowedRoots: uploadRoots,
         });
         if (deployment?.memory?.enabled !== false) {
           storeMemory({
