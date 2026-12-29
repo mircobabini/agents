@@ -7,6 +7,53 @@
 /** Well under OpenAI's 25 MB cap and the proxy body limit; ~25 minutes of opus at 48 kbps. */
 export const DICTATION_MAX_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_TRANSCRIBE_MODEL = "gpt-transcribe";
+export const MAX_TRANSCRIBE_PROMPT_CHARS = 80;
+
+const STRIP_CONTROL_CHARS_RE =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const EDGE_PUNCTUATION_RE = /^[\s.,!?;:'"“”‘’()[\]-]+|[\s.,!?;:'"“”‘’()[\]-]+$/g;
+
+/**
+ * Sanitize an optional vocabulary hint prompt for OpenAI transcription:
+ * strips control/zero-width/bidi characters, collapses whitespace, trims,
+ * and caps at 80 Unicode code points without splitting surrogate pairs.
+ */
+export function sanitizeTranscribePrompt(raw?: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const collapsed = raw
+    .replace(STRIP_CONTROL_CHARS_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!collapsed) return undefined;
+  const capped = Array.from(collapsed).slice(0, MAX_TRANSCRIBE_PROMPT_CHARS).join("").trim();
+  return capped.length > 0 ? capped : undefined;
+}
+
+/**
+ * Build a non-wake-matching STT vocabulary hint sentence for Ambient standby wake checks.
+ * Uses a colon prefix so a verbatim STT echo does not match start-of-sentence wake rules.
+ */
+export function buildWakeTranscribePrompt(wakePhrase?: string | null): string | undefined {
+  const cleanWake = sanitizeTranscribePrompt(wakePhrase);
+  if (!cleanWake) return undefined;
+  return sanitizeTranscribePrompt(`Possible name mentioned: ${cleanWake}.`);
+}
+
+function normalizeForPromptEcho(text: string): string {
+  return text
+    .replace(STRIP_CONTROL_CHARS_RE, "")
+    .replace(/\s+/g, " ")
+    .replace(EDGE_PUNCTUATION_RE, "")
+    .toLowerCase();
+}
+
+/** True when a transcript is a verbatim echo of the sent STT vocabulary hint prompt. */
+export function isTranscribePromptEcho(transcript: string, sentPrompt?: string | null): boolean {
+  if (!sentPrompt) return false;
+  const normPrompt = normalizeForPromptEcho(sentPrompt);
+  if (!normPrompt) return false;
+  return normalizeForPromptEcho(transcript) === normPrompt;
+}
 
 /** True when either dictation or inline voice mode allows calling /api/transcribe. */
 export function isTranscribeEnabled(isEnabled: (id: string) => boolean): boolean {
@@ -55,6 +102,7 @@ export function dictationFileName(mimeType: string): string | null {
 export type TranscribeOptions = {
   apiKey: string;
   model?: string;
+  prompt?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 };
@@ -70,6 +118,8 @@ export async function transcribeClip(clip: Blob, opts: TranscribeOptions): Promi
   const form = new FormData();
   form.append("file", clip, fileName);
   form.append("model", opts.model || DEFAULT_TRANSCRIBE_MODEL);
+  const cleanPrompt = sanitizeTranscribePrompt(opts.prompt);
+  if (cleanPrompt) form.append("prompt", cleanPrompt);
 
   const timeout = AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;

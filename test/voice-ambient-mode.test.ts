@@ -464,7 +464,7 @@ test("Ambient OFF parity: Dictate submits unaddressed speech verbatim and Live c
     assert.equal(latestVoice.liveConnected, true);
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
@@ -764,7 +764,7 @@ test("Live idle timer bug fix (Ambient OFF): speech_started, junk, and filler NE
     assert.equal(latestVoice.liveConnected, true, "real accepted turn must reset the idle timer");
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
@@ -979,7 +979,7 @@ test("Ambient Live: starts in zero-cost Standby, drops chatter, wakes with input
     assert.match(String(latestVoice.error), /429/);
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
@@ -1278,7 +1278,7 @@ test("Ambient precedence (muted, manual, pausedAway), custom wake word on short 
     assert.equal(latestVoice.ambientWakePhrase, "Flint");
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
@@ -1493,7 +1493,7 @@ test("Advisor R1 M2: Live standby does not split on chunkPauseMs and forwards sp
     assert.equal(activeClient.sent.filter((e) => e.type === "response.create").length, 1);
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
@@ -1711,7 +1711,209 @@ test("Advisor R1 M3, m2, m6: updates arriving during Live Standby are counted, c
     );
   } finally {
     win.localStorage.clear();
-    await act(async () => { latestVoice.stop(); root.unmount(); });
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
+    container.remove();
+  }
+});
+
+test("Ambient mode scopes non-matching wake prompt to standby checks, rejects prompt echoes, and emits standby_error on non-abort failures", async () => {
+  fakeMicTrack.enabled = true;
+  fakeMicByteValue = 128;
+  activeRecorders.length = 0;
+
+  const capturedPrompts: Array<FormDataEntryValue | null> = [];
+  let transcribeBehavior: "ok" | "echo" | "error" | "abort" | "wake" = "ok";
+  let liveConnectCount = 0;
+  const submitted: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/transcribe")) {
+      const form = init?.body as FormData;
+      const sentPrompt = form?.get("prompt") ?? null;
+      capturedPrompts.push(sentPrompt);
+      if (transcribeBehavior === "error") {
+        return Response.json({ error: "Upstream STT unavailable during standby" }, { status: 400 });
+      }
+      if (transcribeBehavior === "abort") {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      if (transcribeBehavior === "echo") {
+        return Response.json({ text: typeof sentPrompt === "string" ? sentPrompt : "Possible name mentioned: Flint." });
+      }
+      if (transcribeBehavior === "wake") {
+        return Response.json({ text: "Jarvis check the logs" });
+      }
+      return Response.json({ text: "just background chatter" });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  let latestVoice!: ComposerVoice;
+
+  try {
+    // 1. Ambient Live Standby passes non-matching wake context sentence as prompt
+    win.localStorage.setItem(voice.VOICE_PREFS_STORAGE_KEY, JSON.stringify({
+      mode: "live",
+      ambientMode: true,
+      ambientWakeWord: "",
+      cadence: "normal",
+    }));
+    await act(async () => {
+      root.render(React.createElement(AmbientHarness, {
+        agentName: "Flint",
+        onSubmitMessage: (t) => { submitted.push(t); },
+        liveConnectWebRtc: async () => {
+          liveConnectCount += 1;
+          return {
+            send: () => true,
+            setTrack: async () => {},
+            close: () => {},
+            getState: () => "connected",
+            callId: "rtc_never",
+            maxDurationMs: 900_000,
+          };
+        },
+        onVoice: (v) => { latestVoice = v; },
+      }));
+    });
+    await act(async () => { await latestVoice.start(); });
+    await flushTicks(4);
+
+    const rec1 = activeRecorders[activeRecorders.length - 1];
+    assert.ok(rec1, "expected standby MediaRecorder");
+    fakeMicByteValue = 180;
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)); });
+    fakeMicByteValue = 128;
+    await act(async () => { rec1.stop(); });
+    await flushTicks(6);
+    assert.equal(
+      capturedPrompts[0],
+      "Possible name mentioned: Flint.",
+      "Ambient Live Standby must pass context sentence prompt to /api/transcribe",
+    );
+
+    // 2. When STT echoes the exact sent prompt in Ambient Live Standby, NO wake fires and an echo verdict is emitted
+    transcribeBehavior = "echo";
+    const recEcho = activeRecorders[activeRecorders.length - 1];
+    assert.ok(recEcho, "expected echo standby MediaRecorder");
+    fakeMicByteValue = 180;
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)); });
+    fakeMicByteValue = 128;
+    await act(async () => { recEcho.stop(); });
+    await flushTicks(6);
+    assert.equal(liveConnectCount, 0, "verbatim prompt echo must NEVER trigger Live wake");
+    assert.equal(latestVoice.ambientStandby, true);
+    const liveEchoEv = latestVoice.debugBus.getSnapshot().events.find((e) => e.code === "echo");
+    assert.ok(liveEchoEv, "expected echo verdict on debugBus for prompt echo");
+
+    // 3. Non-abort standby transcribe error emits standby_error to debugBus without breaking standby
+    transcribeBehavior = "error";
+    const rec2 = activeRecorders[activeRecorders.length - 1];
+    assert.ok(rec2, "expected second standby MediaRecorder");
+    fakeMicByteValue = 180;
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)); });
+    fakeMicByteValue = 128;
+    await act(async () => { rec2.stop(); });
+    await flushTicks(6);
+    const errEventsAfterFail = latestVoice.debugBus.getSnapshot().events.filter((e) => e.code === "standby_error");
+    assert.equal(errEventsAfterFail.length, 1, "expected one standby_error event on debugBus");
+    assert.equal(errEventsAfterFail[0].kind, "standby");
+    assert.equal(errEventsAfterFail[0].label, "Standby transcribe error");
+    assert.match(errEventsAfterFail[0].detail || "", /Upstream STT unavailable during standby/);
+    assert.equal(latestVoice.ambientStandby, true, "standby must remain active after transient error");
+
+    // 4. AbortError does NOT emit standby_error
+    transcribeBehavior = "abort";
+    const rec3 = activeRecorders[activeRecorders.length - 1];
+    assert.ok(rec3, "expected third standby MediaRecorder");
+    fakeMicByteValue = 180;
+    await act(async () => { await new Promise((r) => setTimeout(r, 90)); });
+    fakeMicByteValue = 128;
+    await act(async () => { rec3.stop(); });
+    await flushTicks(6);
+    const errEventsAfterAbort = latestVoice.debugBus.getSnapshot().events.filter((e) => e.code === "standby_error");
+    assert.equal(errEventsAfterAbort.length, 1, "AbortError must not emit standby_error");
+
+    // 5. Ambient Dictate standby passes context sentence prompt, rejects prompt echo, and emits standby_error on failure
+    transcribeBehavior = "echo";
+    await act(async () => { latestVoice.stop(); });
+    await flushTicks(2);
+    await act(async () => {
+      latestVoice.updatePrefs({ mode: "dictate", dictateEngine: "batch", ambientMode: true, ambientWakeWord: "Jarvis" });
+    });
+    await flushTicks(2);
+    await act(async () => { await latestVoice.start(); });
+    await flushTicks(4);
+    const idxDictateEcho = capturedPrompts.length;
+    await act(async () => { latestVoice.sendNow(); });
+    await flushTicks(6);
+    assert.equal(
+      capturedPrompts[idxDictateEcho],
+      "Possible name mentioned: Jarvis.",
+      "Ambient Dictate standby must pass custom wakePhrase context prompt",
+    );
+    assert.equal(submitted.length, 0, "Ambient Dictate verbatim prompt echo must NOT submit or wake");
+    assert.equal(latestVoice.draftText, "", "Ambient Dictate prompt echo must leave draft empty");
+
+    // Non-abort error in Ambient Dictate standby also emits standby_error
+    transcribeBehavior = "error";
+    const errCountBeforeDictateErr = latestVoice.debugBus.getSnapshot().events.filter((e) => e.code === "standby_error").length;
+    await act(async () => { latestVoice.sendNow(); });
+    await flushTicks(6);
+    const errCountAfterDictateErr = latestVoice.debugBus.getSnapshot().events.filter((e) => e.code === "standby_error").length;
+    assert.equal(errCountAfterDictateErr, errCountBeforeDictateErr + 1, "Ambient Dictate standby error must emit standby_error");
+
+    // 6. Ambient Dictate latched turn: chunk 1 (standby) sends prompt and latches; chunk 2 (latched) MUST NOT send prompt
+    transcribeBehavior = "wake";
+    const idxLatchFirst = capturedPrompts.length;
+    // Speak >260ms so heardSpeech becomes true, then pauseRamble to capture chunk 1 as background draft slot
+    fakeMicByteValue = 210;
+    await act(async () => { await new Promise((r) => setTimeout(r, 340)); });
+    fakeMicByteValue = 128;
+    await act(async () => { latestVoice.pauseRamble(); });
+    await flushTicks(6);
+    assert.equal(capturedPrompts[idxLatchFirst], "Possible name mentioned: Jarvis.");
+    assert.equal(latestVoice.draftText, "check the logs", "chunk 1 should latch Ambient Dictate turn");
+
+    transcribeBehavior = "ok";
+    const idxLatchSecond = capturedPrompts.length;
+    await act(async () => { latestVoice.resumeRamble(); });
+    await act(async () => { latestVoice.sendNow(); });
+    await flushTicks(6);
+    assert.equal(capturedPrompts[idxLatchSecond], null, "Latched Ambient Dictate chunk must NOT send wake prompt");
+
+    // 7. Ambient Dictate follow-up window clip MUST NOT send prompt
+    await act(async () => { latestVoice.stop(); });
+    await flushTicks(2);
+    await act(async () => { await latestVoice.start(); });
+    await flushTicks(4);
+    await act(async () => { latestVoice.wakeAmbient(); });
+    await flushTicks(2);
+    const idxFollowUp = capturedPrompts.length;
+    await act(async () => { latestVoice.sendNow(); });
+    await flushTicks(6);
+    assert.equal(capturedPrompts[idxFollowUp], null, "Follow-up window clip must NOT send wake prompt");
+
+    // 8. Non-ambient Dictate omits prompt
+    await act(async () => { latestVoice.stop(); });
+    await flushTicks(2);
+    await act(async () => {
+      latestVoice.updatePrefs({ mode: "dictate", dictateEngine: "batch", ambientMode: false });
+    });
+    await flushTicks(2);
+    await act(async () => { await latestVoice.start(); });
+    await flushTicks(4);
+    const countBeforeNormal = capturedPrompts.length;
+    await act(async () => { latestVoice.sendNow(); });
+    await flushTicks(6);
+    assert.equal(capturedPrompts[countBeforeNormal], null, "Non-ambient Dictate must omit prompt");
+  } finally {
+    win.localStorage.clear();
+    await act(async () => { latestVoice?.stop(); root.unmount(); });
     container.remove();
   }
 });
