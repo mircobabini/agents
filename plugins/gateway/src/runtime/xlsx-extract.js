@@ -13,8 +13,10 @@
  * not evaluated: the value cached in the file is used. Legacy `.xls`, ODS and
  * macros are out of scope.
  *
- * The XML scanner is linear: each `<` is matched to the next `>` with indexOf
- * (quote-aware, with a bounded retry), and no pattern is applied to a whole part.
+ * The XML scanner is linear: each `<` is matched to the next `>` (quote-aware,
+ * with a bounded retry), no search looks past the tag it is for, and no pattern
+ * is applied to a whole part. A table line is bounded by the cells of its row,
+ * not by how far right they are.
  */
 
 const MAX_META_BYTES = 8 * 1024 * 1024;               // workbook, relationships, styles
@@ -24,6 +26,7 @@ const MAX_TOTAL_SHEET_BYTES = 64 * 1024 * 1024;       // all worksheet parts of 
 const MAX_SHEETS = 30;
 const MAX_COLUMNS = 16384;                            // Excel's own limit (XFD)
 const TAG_QUOTE_RETRIES = 8;
+const MAX_EMPTY_RUN = 20;                             // longer gaps between two cells are summed up
 
 const XLSX_MIMETYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -80,10 +83,12 @@ function decodeXmlText(text) {
     : decoded;
 }
 
+// Not indexOf: it would search past `to`, up to the end of the part when no
+// quote follows (Excel writes long runs of tags without attributes).
 function oddQuotes(xml, from, to) {
-  let count = 0;
-  for (let i = xml.indexOf("\"", from); i >= 0 && i < to; i = xml.indexOf("\"", i + 1)) count++;
-  return count % 2 === 1;
+  let odd = false;
+  for (let i = from; i < to; i++) if (xml.charCodeAt(i) === 34) odd = !odd;
+  return odd;
 }
 
 /**
@@ -289,6 +294,20 @@ function columnIndex(ref) {
   return i === 0 ? -1 : col - 1;
 }
 
+// `cells` maps column → text. A long run of empty columns becomes one note, so a
+// lone far-right cell costs a few characters instead of thousands of separators.
+function renderRow(cells) {
+  let line = "|";
+  let next = 0;
+  for (const col of [...cells.keys()].sort((a, b) => a - b)) {
+    const gap = col - next;
+    line += gap > MAX_EMPTY_RUN ? ` [... ${gap} empty columns ...] |` : "  |".repeat(gap);
+    line += ` ${cells.get(col)} |`;
+    next = col + 1;
+  }
+  return line;
+}
+
 // One line of a table: whitespace collapsed, the column separator escaped.
 function cellText(text) {
   return text.replace(/\s+/g, " ").trim().replace(/\|/g, "\\|");
@@ -321,7 +340,8 @@ export function parseSheet(xml, { sharedStrings = [], styles = [], date1904 = fa
     if (!done || done.col < 0 || done.col >= MAX_COLUMNS || !rowCells) return;
     let text = "";
     if (done.type === "s") {
-      text = sharedStrings[Number(done.value)] ?? "";
+      const index = done.value.trim();   // an empty value is an empty cell, not string 0
+      text = /^\d+$/.test(index) ? sharedStrings[Number(index)] ?? "" : "";
     } else if (done.type === "inlineStr") {
       text = decodeXmlText(done.inline);
     } else if (done.type === "b") {
@@ -334,17 +354,16 @@ export function parseSheet(xml, { sharedStrings = [], styles = [], date1904 = fa
       text = !raw ? "" : kind ? formatSerial(raw, kind, date1904) : formatNumber(raw);
     }
     text = cellText(text);
-    if (text) rowCells[done.col] = text;
+    if (text) rowCells.set(done.col, text);
+    else rowCells.delete(done.col);
   };
 
   scanXml(xml, (name, attrs, kind) => {
     const open = kind === "open";
     if (name === "row") {
-      if (open) { rowCells = []; nextCol = 0; return; }
-      const last = rowCells ? rowCells.length - 1 : -1;
-      if (last >= 0) {
-        let line = "|";
-        for (let c = 0; c <= last; c++) line += ` ${rowCells[c] ?? ""} |`;
+      if (open) { rowCells = new Map(); nextCol = 0; return; }
+      if (rowCells?.size) {
+        const line = renderRow(rowCells);
         rows++;
         chars += line.length + 1;
         if (kept + line.length + 1 <= retainChars) { lines.push(line); kept += line.length + 1; }
@@ -411,10 +430,8 @@ function shareBudget(sizes, budget) {
  * @returns {Promise<{ text: string, truncated: boolean, chars: number, sheets: number }>}
  */
 export async function extractXlsxText({ buffer, filename = "", maxChars }, readEntry) {
-  const readPart = async (path, maxBytes) => {
-    const part = await readEntry(buffer, path, { maxBytes });
-    return part ? part.toString("utf8") : null;
-  };
+  const readBytes = (path, maxBytes) => readEntry(buffer, path, { maxBytes });
+  const readPart = async (path, maxBytes) => (await readBytes(path, maxBytes))?.toString("utf8") ?? null;
 
   const workbookXml = await readPart("xl/workbook.xml", MAX_META_BYTES);
   if (!workbookXml) throw new Error("not an Excel workbook (no xl/workbook.xml)");
@@ -435,24 +452,32 @@ export async function extractXlsxText({ buffer, filename = "", maxChars }, readE
   let totalBytes = 0;
   for (let index = 0; index < read.length; index++) {
     const sheet = read[index];
+    // Excel's menus neither set nor undo this state: the author meant the sheet
+    // to stay out of reach, so it is named but not read. Ordinary hidden sheets
+    // are read.
+    if (sheet.state === "veryHidden") {
+      parsed.push({ sheet, lines: [], rows: 0, chars: 0, skipped: true });
+      continue;
+    }
     // Parsing is synchronous: give the event loop a turn between sheets.
     await new Promise((resolve) => setImmediate(resolve));
     try {
       if (totalBytes >= MAX_TOTAL_SHEET_BYTES) throw new Error(`workbook is larger than ${MAX_TOTAL_SHEET_BYTES / (1024 * 1024)} MB once unpacked`);
       const path = (sheet.rid && rels.get(sheet.rid)?.path) || `xl/worksheets/sheet${index + 1}.xml`;
-      const xml = await readPart(path, Math.min(MAX_SHEET_BYTES, MAX_TOTAL_SHEET_BYTES - totalBytes));
-      if (xml === null) throw new Error("sheet part missing from the file");
-      totalBytes += xml.length;
-      parsed.push({ sheet, ...parseSheet(xml, { sharedStrings, styles, date1904, retainChars: maxChars }) });
+      const part = await readBytes(path, Math.min(MAX_SHEET_BYTES, MAX_TOTAL_SHEET_BYTES - totalBytes));
+      if (!part) throw new Error("sheet part missing from the file");
+      totalBytes += part.length;
+      parsed.push({ sheet, ...parseSheet(part.toString("utf8"), { sharedStrings, styles, date1904, retainChars: maxChars }) });
     } catch (error) {
       parsed.push({ sheet, lines: [], rows: 0, chars: 0, failed: error.message });
     }
   }
-  if (parsed.every((p) => p.failed)) throw new Error(`could not read any sheet: ${parsed[0].failed}`);
+  const failure = parsed.find((p) => p.failed);
+  if (failure && parsed.every((p) => p.failed || p.skipped)) throw new Error(`could not read any sheet: ${failure.failed}`);
 
   const unread = sheets.length - read.length;
   const label = (p) => {
-    const detail = p.failed ? "unreadable" : plural(p.rows, "row");
+    const detail = p.failed ? "unreadable" : p.skipped ? "not read" : plural(p.rows, "row");
     return `${quote(p.sheet.name)} (${detail}${p.sheet.state !== "visible" ? `, ${p.sheet.state}` : ""})`;
   };
   const indexLine = `Workbook${filename ? ` ${quote(filename)}` : ""}: ${plural(sheets.length, "sheet")} — ${parsed.map(label).join(", ")}${unread ? `, and ${plural(unread, "more sheet")} not read` : ""}`;
@@ -467,6 +492,7 @@ export async function extractXlsxText({ buffer, filename = "", maxChars }, readE
   const blocks = parsed.map((p, i) => {
     const hidden = p.sheet.state !== "visible" ? ` (${p.sheet.state})` : "";
     const head = `## ${p.sheet.name}${hidden}`;
+    if (p.skipped) return null;
     fullChars += head.length + p.chars + 2;
     if (p.failed) { truncated = true; return `${head}\n[sheet could not be read: ${p.failed}]`; }
     if (!p.rows) return `${head}\n(empty)`;
@@ -483,7 +509,7 @@ export async function extractXlsxText({ buffer, filename = "", maxChars }, readE
       block += `${shown.length ? "\n" : ""}[... sheet ${quote(p.sheet.name)} cut: showing ${shown.length} of ${p.rows} rows ...]`;
     }
     return block;
-  });
+  }).filter(Boolean);
   if (unread) blocks.push(`[... ${plural(unread, "more sheet")} not read: ${sheets.slice(MAX_SHEETS, MAX_SHEETS + MAX_UNREAD_NAMES).map((s) => quote(s.name)).join(", ")}${unread > MAX_UNREAD_NAMES ? ", ..." : ""} ...]`);
 
   return { text: [indexLine, ...blocks].join("\n\n"), truncated, chars: fullChars, sheets: sheets.length };

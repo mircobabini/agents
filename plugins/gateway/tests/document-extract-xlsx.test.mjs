@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { extractDocumentText, isXlsxDocument } from "../src/runtime/document-extract.js";
-import { classifyNumberFormat, formatSerial, parseSheet } from "../src/runtime/xlsx-extract.js";
+import { classifyNumberFormat, formatSerial, parseSharedStrings, parseSheet } from "../src/runtime/xlsx-extract.js";
 import { buildDocx, buildZip } from "./fixtures/docx.mjs";
 import { XLSX_MIME, buildXlsx, inline, n, row, s, sheetXml, stylesXml } from "./fixtures/xlsx.mjs";
 
@@ -270,6 +270,50 @@ test("unbalanced and hostile markup stays linear", async () => {
   const { error } = await extract(buildXlsx({ sheets: [{ name: "S", xml: sheetXml(rows) }] }));
   assert.equal(error, undefined);
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("many plain shared strings do not get slower with the size of the part", () => {
+  const count = 100_000;
+  const xml = `<sst xmlns="x">${"<si><t>abc</t></si>".repeat(count)}</sst>`;
+  const started = Date.now();
+  assert.equal(parseSharedStrings(xml).length, count);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);   // about 0.1 s; quadratic is over 10 s
+});
+
+test("far-right cells cost a few characters, not a line of separators", () => {
+  const started = Date.now();
+  const { lines, rows, chars } = parseSheet(sheetXml(Array.from({ length: 20_000 }, (_, i) =>
+    row(i + 1, n(`XFD${i + 1}`, i))).join("")), { retainChars: 65536 });
+  assert.equal(lines[0], "| [... 16383 empty columns ...] | 0 |");
+  assert.equal(rows, 20_000);
+  assert.ok(lines.length > 1000);
+  assert.ok(chars < 20_000 * 50);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("a gap of up to 20 columns is kept as empty cells", () => {
+  const at = (ref) => parseSheet(sheetXml(row(1, n(ref, 1)))).lines[0];
+  assert.equal(at("U1"), `|${"  |".repeat(20)} 1 |`);
+  assert.equal(at("V1"), "| [... 21 empty columns ...] | 1 |");
+});
+
+test("a string cell without a value is empty, not the first shared string", () => {
+  const xml = sheetXml(row(1, '<c r="A1" t="s"/>', '<c r="B1" t="s"><v> </v></c>', s("C1", 1)));
+  assert.deepEqual(parseSheet(xml, { sharedStrings: ["zero", "one"] }).lines, ["|  |  | one |"]);
+});
+
+test("a very hidden sheet is named but its content is not extracted", async () => {
+  const { text } = await extract(buildXlsx({ sheets: [
+    { name: "Report", xml: sheetXml(row(1, inline("A1", "shown"))) },
+    { name: "Lookup", state: "veryHidden", xml: sheetXml(row(1, inline("A1", "not-for-readers"))) },
+  ] }));
+  assert.equal(text, 'Workbook "report.xlsx": 2 sheets — "Report" (1 row), "Lookup" (not read, veryHidden)\n\n## Report\n| shown |');
+});
+
+test("the total size cap counts bytes, not characters", async () => {
+  const rows = row(1, inline("A1", "\u20ac".repeat(9 * 1024 * 1024)));   // 27 MB of UTF-8, 9M characters
+  const { text } = await extract(buildXlsx({ sheets: ["A", "B", "C"].map((name) => ({ name, xml: sheetXml(rows) })) }));
+  assert.match(text, /"C" \(unreadable\)/);
 });
 
 test("a > inside a quoted attribute does not end the tag", () => {
