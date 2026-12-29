@@ -164,6 +164,13 @@ test("whole_words stops keywords from matching inside other words", () => {
   assert.equal(names(strict("invoice*"), "two invoices"), true);
   assert.equal(names(strict("invoice*"), "reinvoice it"), false);
   assert.equal(names(strict("café"), "a cafés list"), false);
+  // Decomposed accents (NFD, common in text pasted from macOS), both ways.
+  assert.equal(names(strict("café"), "le cafe\u0301 est"), true);
+  assert.equal(names(strict("cafe\u0301"), "le café est"), true);
+  assert.equal(names(strict("cafe"), "le cafe\u0301 est"), false);
+  assert.equal(names({ keywords: ["sla"], whole_words: "true" }, "ask on slack"), false);
+  assert.equal(names({ keywords: ["sla"], whole_words: "false" }, "ask on slack"), true);
+  assert.equal(names(strict("sla"), "see sla_report"), true);
   assert.equal(names(strict("docs.example.com/"), "see https://docs.example.com/a"), true);
   assert.equal(names(strict("purchase order"), "open purchase order 12"), true);
   assert.equal(names(strict("*"), "anything"), false);
