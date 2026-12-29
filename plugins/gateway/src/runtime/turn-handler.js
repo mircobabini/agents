@@ -417,6 +417,7 @@ export function buildVerificationRegenMessages({
   draft = "",
   issues = [],
   toolSummary = "",
+  availableTools = "",
 } = {}) {
   return [
     ...messages,
@@ -424,7 +425,7 @@ export function buildVerificationRegenMessages({
     {
       role: "user",
       content: [
-        formatVerifierFeedback(issues),
+        formatVerifierFeedback(issues, { availableTools }),
         "",
         "--- Tool results already produced in this turn ---",
         toolSummary || "(no tools were used in this turn)",
@@ -485,6 +486,7 @@ export function buildVerificationRegenRequest({
   draft,
   issues,
   toolSummary,
+  availableTools,
   temperature,
   maxOutputTokens,
   providerOptions,
@@ -497,6 +499,7 @@ export function buildVerificationRegenRequest({
       draft,
       issues,
       toolSummary,
+      availableTools,
     }),
     temperature,
     maxOutputTokens,
@@ -2052,6 +2055,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
       VERIFY_EVIDENCE_CHARS,
       VERIFY_EVIDENCE_TOTAL_CHARS,
     );
+    const availableTools = summarizeAvailableTools(activeTools, visibleSkillNames(acl, promptSkills));
     const verdict = await verifyDraft({
       config: {
         ...verificationConfig,
@@ -2069,7 +2073,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
         markThreadStarter: systemParts.historyFormat?.markThreadStarter === true,
       }),
       toolSummary: verificationToolSummary,
-      availableTools: summarizeAvailableTools(activeTools, visibleSkillNames(acl, promptSkills)),
+      availableTools,
       memories,
       channelHistory: systemParts.channelHistory,
       draft: responseText,
@@ -2103,6 +2107,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
           draft: responseText,
           issues: verdict.issues,
           toolSummary: verificationToolSummary,
+          availableTools,
           temperature,
           maxOutputTokens,
           providerOptions: providerOptionsForModel(modelDefinition, effectivePolicy),

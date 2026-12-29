@@ -277,8 +277,14 @@ export function parseVerifierVerdict(raw) {
   };
 }
 
-export function formatVerifierFeedback(issues = []) {
+export function formatVerifierFeedback(issues = [], { availableTools = "" } = {}) {
   if (!issues.length) return "";
+  // The revision call carries no tools, so without this list the reviser reads
+  // its own empty tool surface as a missing permission and tells the user that
+  // a tool they do have is not enabled.
+  const toolList = availableTools
+    ? `\n- Every tool and skill in the list below is available to the assistant for this user. Never say that a listed one, or what it does, is missing, disabled, or must be enabled by somebody, even when an item above asks for it. One that is absent from the list is really unavailable: say so when it is the reason.\n\n${availableTools}\n`
+    : "";
   const lines = issues.map((issue, index) => {
     const label = issue.severity === "block" ? "BLOCK" : "warn";
     const claim = issue.claim ? ` — claim: "${issue.claim}"` : "";
@@ -289,11 +295,12 @@ export function formatVerifierFeedback(issues = []) {
 ${lines.join("\n")}
 
 Rules for the revision:
-- Use only the evidence you already have: the tool results supplied with the revision request, plus the recalled memories and conversation and channel history in your context. Tools are unavailable during revision because actions from the original turn must never be repeated.
+- Use only the evidence you already have: the tool results supplied with the revision request, plus the recalled memories and conversation and channel history in your context. No tool can be called during this revision, because actions from the original turn must never be repeated. That is a limit of this revision step, not of the assistant or of the user's permissions.
+- When an item asks for an action that did not run, do not claim it ran and do not promise to do it now or later: nothing runs after this reply.${availableTools ? " If a listed tool can do it, say it has not been done yet and what the user can reply to have it done. If no listed tool can do it, say plainly that the assistant has no tool for it here, and do not suggest asking again." : ""}
 - The reviewer can be wrong about grounding. If an unverified_claim or fabricated_reference item is directly stated in that evidence, keep the claim as written. Always apply deployment_rule and contradicts_evidence fixes.
 - If the evidence does not verify a claim, hedge it explicitly or drop it.
 - Do not introduce new unverified claims.
-- Keep everything from your draft that was not flagged.
+- Keep everything from your draft that was not flagged.${toolList}
 Reply with the revised message only — do not mention the review.`;
 }
 

@@ -637,6 +637,21 @@ test("verification regen reuses completed tool evidence without replaying action
   assert.equal(Object.hasOwn(request, "stopWhen"), false);
 });
 
+test("verification regen names the tools the assistant has without making them callable", () => {
+  const request = buildVerificationRegenRequest({
+    model: "test-model",
+    messages: [{ role: "user", content: "Save this note." }],
+    draft: "I need an owner before saving.",
+    issues: [{ type: "deployment_rule", severity: "block", claim: "I need an owner", description: "Nothing was saved.", fix_hint: "Save it." }],
+    toolSummary: "",
+    availableTools: summarizeAvailableTools({ save_document: {}, search_documents: {} }),
+  });
+  const content = request.messages.at(-1).content;
+  assert.match(content, /Tools: save_document, search_documents/);
+  assert.match(content, /limit of this revision step/);
+  assert.equal(Object.hasOwn(request, "tools"), false);
+});
+
 test("countStillPresentClaims flags claims that survived a regen", () => {
   const issues = [
     { claim: "https://github.com/example-org/example-repo/pull/102", severity: "block" },
