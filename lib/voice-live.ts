@@ -122,15 +122,25 @@ export function avgLogprob(
 /** Drop hallucinated prompt-echo strings emitted on silence/noise. */
 export function dropPromptEcho(text: string, extraVocabTerms?: ReadonlySet<string>): string {
   const t = String(text || "").toLowerCase().replace(/[.!?]+$/, "").trim();
-  if (!t || /^(context|prompt|vocabulary)\s*:?$/.test(t)) return "";
+  if (!t || /^(?:context|prompt|vocabulary|domain\s+terms)\s*:?$/.test(t)) return "";
+
+  const domainPrefixMatch = t.match(/^domain\s+terms\s*:\s*(.*)$/);
+  const hasDomainPrefix = Boolean(domainPrefixMatch);
+  const body = domainPrefixMatch ? domainPrefixMatch[1].trim() : t;
+  if (hasDomainPrefix && !body) return "";
+
   if (extraVocabTerms && extraVocabTerms.size > 0) {
-    const parts = t.split(/,\s*/).filter(Boolean);
+    const parts = body.split(/,\s*/).filter(Boolean);
+    if (hasDomainPrefix && parts.length >= 1 && parts.every((p) => extraVocabTerms.has(p))) return "";
     if (parts.length >= 3 && parts.every((p) => extraVocabTerms.has(p))) return "";
     const vocabWords = new Set<string>([...extraVocabTerms].flatMap((term) => term.split(/\s+/)));
-    const w = gateWords(t);
+    const w = gateWords(body);
+    if (hasDomainPrefix && w.length >= 1 && w.filter((x) => vocabWords.has(x)).length / w.length >= 0.6) {
+      return "";
+    }
     if (w.length >= 3 && w.filter((x) => vocabWords.has(x)).length / w.length >= 0.8) return "";
   }
-  const w = gateWords(t);
+  const w = gateWords(body);
   if (w.length >= 3 && w.every((x) => DEFAULT_ECHO_TERMS.has(x))) return "";
   return text;
 }
@@ -615,6 +625,8 @@ export type LiveResponseQueueOptions = {
   onWatchdogReset?: () => void;
   /** Optional callback fired right before a queued task dispatches (used to track user-initiated vs background responses). */
   onDispatch?: (kind: QueuedResponseKind, userInitiated?: boolean) => void;
+  /** Optional callback fired strictly between responses (after active ends, before the next queued task dispatches). */
+  onBeforeFlushNext?: () => void;
 };
 
 /**
@@ -631,6 +643,7 @@ export class LiveResponseQueue {
   private readonly watchdogMs: number;
   private readonly onWatchdogReset?: () => void;
   private readonly onDispatch?: (kind: QueuedResponseKind, userInitiated?: boolean) => void;
+  private readonly onBeforeFlushNext?: () => void;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -641,6 +654,7 @@ export class LiveResponseQueue {
     this.watchdogMs = Math.max(0, opts.watchdogMs ?? DEFAULT_RESPONSE_WATCHDOG_MS);
     this.onWatchdogReset = opts.onWatchdogReset;
     this.onDispatch = opts.onDispatch;
+    this.onBeforeFlushNext = opts.onBeforeFlushNext;
   }
 
   get isActive(): boolean {
@@ -769,6 +783,9 @@ export class LiveResponseQueue {
 
   private flushNext(): void {
     if (this.active) return;
+    if (this.queue.length > 0) {
+      this.onBeforeFlushNext?.();
+    }
     while (this.queue.length > 0) {
       const next = this.queue.shift()!;
       if (this.dispatch(next)) return;
