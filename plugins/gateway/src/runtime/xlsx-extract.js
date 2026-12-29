@@ -25,6 +25,8 @@ const MAX_SHEET_BYTES = 32 * 1024 * 1024;             // one worksheet part, onc
 const MAX_TOTAL_SHEET_BYTES = 64 * 1024 * 1024;       // all worksheet parts of one workbook
 const MAX_SHEETS = 30;
 const MAX_COLUMNS = 16384;                            // Excel's own limit (XFD)
+const MAX_CELL_CHARS = 32767;                         // Excel's own limit for the text of a cell
+const MAX_FORMAT_CODE_CHARS = 255;                    // Excel's own limit for a number format
 const TAG_QUOTE_RETRIES = 8;
 const MAX_EMPTY_RUN = 20;                             // longer gaps between two cells are summed up
 
@@ -176,7 +178,12 @@ export function parseRelationships(xml) {
   return rels;
 }
 
-/** @returns {string[]} one decoded string per shared-string entry, in order */
+/**
+ * One table-ready string per shared-string entry, in order. Many cells can point
+ * at the same entry, so it is cut and cleaned once, here, and not per cell.
+ *
+ * @returns {string[]}
+ */
 export function parseSharedStrings(xml) {
   const strings = [];
   let current = null;
@@ -186,7 +193,7 @@ export function parseSharedStrings(xml) {
     const open = kind === "open";
     if (name === "si") {
       if (open) current = "";
-      else if (current !== null) { strings.push(decodeXmlText(current)); current = null; }
+      else if (current !== null) { strings.push(cellText(decodeXmlText(current).slice(0, MAX_CELL_CHARS))); current = null; }
     } else if (name === "rPh") {
       phonetic = Math.max(0, phonetic + (open ? 1 : -1));
     } else if (name === "t") {
@@ -209,12 +216,14 @@ export function classifyNumberFormat(id, customCode) {
     if (BUILTIN_TIME_FORMATS.has(id)) return { date: false, time: true };
     return null;
   }
+  // No real format is longer.
+  if (customCode.length > MAX_FORMAT_CODE_CHARS) return null;
   // Quoted text, [colors]/[locales] and escaped characters are not date codes;
   // [h], [m] and [s] (elapsed time) are.
   const code = customCode
     .replace(/"[^"]*"/g, "")
     .replace(/\[(h+|m+|s+)\]/gi, "$1")
-    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\[[^[\]]*\]/g, "")
     .replace(/\\./g, "")
     .replace(/_./g, "")
     .replace(/\*./g, "");
@@ -238,7 +247,12 @@ export function parseStyles(xml) {
       xfFormatIds.push(Number(getAttr(attrs, "numFmtId")) || 0);
     }
   });
-  return xfFormatIds.map((id) => classifyNumberFormat(id, custom.get(id)));
+  // Thousands of cell styles can share one format: classify each format once.
+  const kinds = new Map();
+  return xfFormatIds.map((id) => {
+    if (!kinds.has(id)) kinds.set(id, classifyNumberFormat(id, custom.get(id)));
+    return kinds.get(id);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +353,7 @@ export function parseSheet(xml, { sharedStrings = [], styles = [], date1904 = fa
     cell = null;
     if (!done || done.col < 0 || done.col >= MAX_COLUMNS || !rowCells) return;
     let text = "";
-    if (done.type === "s") {
+    if (done.type === "s") {   // already cleaned by parseSharedStrings()
       const index = done.value.trim();   // an empty value is an empty cell, not string 0
       text = /^\d+$/.test(index) ? sharedStrings[Number(index)] ?? "" : "";
     } else if (done.type === "inlineStr") {
@@ -353,7 +367,7 @@ export function parseSheet(xml, { sharedStrings = [], styles = [], date1904 = fa
       const kind = raw ? styles[done.style] : null;
       text = !raw ? "" : kind ? formatSerial(raw, kind, date1904) : formatNumber(raw);
     }
-    text = cellText(text);
+    if (done.type !== "s") text = cellText(text);
     if (text) rowCells.set(done.col, text);
     else rowCells.delete(done.col);
   };

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { extractDocumentText, isXlsxDocument } from "../src/runtime/document-extract.js";
-import { classifyNumberFormat, formatSerial, parseSharedStrings, parseSheet } from "../src/runtime/xlsx-extract.js";
+import { classifyNumberFormat, formatSerial, parseSharedStrings, parseSheet, parseStyles } from "../src/runtime/xlsx-extract.js";
 import { buildDocx, buildZip } from "./fixtures/docx.mjs";
 import { XLSX_MIME, buildXlsx, inline, n, row, s, sheetXml, stylesXml } from "./fixtures/xlsx.mjs";
 
@@ -278,6 +278,31 @@ test("many plain shared strings do not get slower with the size of the part", ()
   const started = Date.now();
   assert.equal(parseSharedStrings(xml).length, count);
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);   // about 0.1 s; quadratic is over 10 s
+});
+
+test("one long string used by many cells is cut and cleaned once", () => {
+  const strings = parseSharedStrings(`<sst><si><t>${"a | b  ".repeat(150_000)}</t></si></sst>`);
+  assert.ok(strings[0].length < 50_000);
+  assert.ok(strings[0].startsWith("a \\| b a \\| b"));
+  const xml = sheetXml(Array.from({ length: 8000 }, (_, i) => row(i + 1, s(`A${i + 1}`, 0))).join(""));
+  const started = Date.now();
+  const { rows } = parseSheet(xml, { sharedStrings: strings, retainChars: 65536 });
+  assert.equal(rows, 8000);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("a number format longer than Excel allows is not scanned", () => {
+  const started = Date.now();
+  assert.equal(classifyNumberFormat(170, "[".repeat(200_000)), null);
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+  assert.deepEqual(classifyNumberFormat(170, "yyyy-mm-dd"), { date: true, time: false });
+});
+
+test("many cell styles sharing one hostile format stay fast", () => {
+  const xml = `<numFmts><numFmt numFmtId="170" formatCode="${"[".repeat(255)}"/></numFmts><cellXfs>${'<xf numFmtId="170"/>'.repeat(200_000)}</cellXfs>`;
+  const started = Date.now();
+  assert.equal(parseStyles(xml).length, 200_000);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
 });
 
 test("far-right cells cost a few characters, not a line of separators", () => {
