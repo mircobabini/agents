@@ -60,7 +60,9 @@ test("no follow-up calls leave the usage untouched; a turn without main usage st
   followUps.add("empty_response_recovery", { usage: usage(50, 5, 0.001) });
   const turn = applyFollowUpUsage(null, followUps);
   assert.equal(turn.steps, 0);
-  assert.equal(turn.costUsd, 0.001);
+  // The main loop was billed but unreported, so the turn cost is unknown.
+  assert.equal(turn.costUsd, undefined);
+  assert.equal(turn.followUps.costUsd, 0.001);
   // A main loop with unknown cost stays unknown.
   const unknown = applyFollowUpUsage({ inputTokens: 1, outputTokens: 1, steps: 1 }, followUps);
   assert.equal(unknown.costUsd, undefined);

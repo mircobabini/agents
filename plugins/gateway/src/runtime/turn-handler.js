@@ -1971,7 +1971,6 @@ export async function handleTurn({ deployment, context, text, userText = text, i
   const toolsUsed = collectToolsUsed(result);
   const cache = extractCacheMetadata(result);
   let usage = extractUsageMetadata(result);
-  if (usage) usage.context = contextManifest;
   // Model calls after the main loop (recovery, gates, verifier, review passes,
   // regens) are billed too; they are folded into `usage` before it is returned.
   const followUps = createFollowUpUsage();
@@ -2207,7 +2206,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
         memories,
         draft: responseText,
         turnContext: context,
-        onUsage: followUps.collector("review_pass"),
+        onUsage: followUps.collector(`review_pass:${pass.id}`),
       });
       const record = {
         id: pass.id,
@@ -2233,7 +2232,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
               providerOptions: providerOptionsForModel(modelDefinition, effectivePolicy),
               timeout: remainingTurnTimeoutMs(turnTimeoutOptions),
             }));
-            followUps.add("review_pass_regen", regen);
+            followUps.add(`review_pass_regen:${pass.id}`, regen);
             let revisedText = scrubModelArtifacts(regen.text || "");
             if (revisedText) {
               if (typeof pass.applyRevision === "function") {
@@ -2322,6 +2321,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
   }
 
   usage = applyFollowUpUsage(usage, followUps);
+  if (usage) usage.context = contextManifest;
 
   return {
     text: responseText,

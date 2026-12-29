@@ -16,7 +16,8 @@
  * `costUsd` follows the same rule as extractUsageMetadata(): it is written
  * only when every call it covers returned a billed cost. If one follow-up call
  * has no cost, the turn's `costUsd` is left out (unknown) rather than stored
- * as a lower bound; the known parts stay in `mainCostUsd` and
+ * as a lower bound. The same holds when the main loop itself recorded no cost
+ * or no usage. The known parts stay in `mainCostUsd` and
  * `followUps.costUsd` with `followUps.costComplete: false`.
  *
  * Limits: only calls that return are counted. A follow-up that times out
@@ -87,8 +88,6 @@ export function applyFollowUpUsage(usage, followUps) {
     target.mainCostUsd = target.costUsd;
     if (summary.costComplete) target.costUsd = target.costUsd + summary.costUsd;
     else delete target.costUsd;
-  } else if (!usage && summary.costComplete) {
-    target.costUsd = summary.costUsd;
   }
   return target;
 }
