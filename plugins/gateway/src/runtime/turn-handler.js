@@ -48,7 +48,7 @@ import {
 import { buildTemporalContextBlock, buildRecentCalendarLine } from "./time-context.js";
 import { resolveTurnTimeoutMs, resolveFinalizeTimeoutMs } from "./turn-budget.js";
 import { wrapToolsWithRepeatGuard, resolveRepeatCallLimit, resolveRepeatCallExempt, resetRepeatGuard } from "./repeat-call-guard.js";
-import { resolveToolCallBudget, wrapToolsWithCallBudget } from "./tool-call-budget.js";
+import { buildToolCallBudgetNote, createToolCallBudget, resolveToolCallBudget } from "./tool-call-budget.js";
 
 function normalizeMessageRole(role) {
   return role === "assistant" ? "assistant" : "user";
@@ -1615,12 +1615,14 @@ export async function handleTurn({ deployment, context, text, userText = text, i
     imageAnalysisModel,
     client: skillClient,
   });
-  // Inside the repeat guard, so a blocked repeat does not use up the budget.
-  const budgetedTools = wrapToolsWithCallBudget(tools, {
+  // Counted inside the repeat guard, so a blocked repeat does not use up the
+  // budget; checked before it, so a refused call never counts as one that ran.
+  const callBudget = createToolCallBudget({
     limit: resolveToolCallBudget(acl),
     onExceeded: ({ name, limit }) => logContextEvent("tool_call_budget_exceeded", { tool: name, limit }),
   });
-  let activeTools = wrapToolsWithRepeatGuard(budgetedTools, {
+  let activeTools = wrapToolsWithRepeatGuard(callBudget.wrap(tools), {
+    refuse: callBudget.refuse,
     limit: resolveRepeatCallLimit(acl),
     exempt: resolveRepeatCallExempt(acl),
     onBlocked: ({ name, count, limit }) => logContextEvent("repeat_call_blocked", { tool: name, count, limit }),
@@ -1841,6 +1843,15 @@ export async function handleTurn({ deployment, context, text, userText = text, i
           postEstimatedTokens: estimateTokens(bounded),
           toolResultsCompacted: true,
         });
+      }
+      // Nothing more can run: write the reply now instead of spending steps on refusals.
+      if (callBudget.exhausted()) {
+        logContextEvent("tool_call_budget_final_step", { stepNumber, limit: callBudget.limit, refused: callBudget.refused });
+        return {
+          messages: [...bounded, { role: "user", content: buildToolCallBudgetNote(callBudget.limit) }],
+          activeTools: [],
+          toolChoice: "none",
+        };
       }
       const budgeted = stepBudget.prepare({ stepNumber, messages: bounded, toolNames: loopToolNames });
       if (budgeted.messages || budgeted.activeTools) return budgeted;
