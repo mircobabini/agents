@@ -17,7 +17,7 @@ export function buildToolCallBudgetMessage(limit) {
 }
 
 export function buildToolCallBudgetNote(limit) {
-  return `[Turn budget: this turn used all of its ${limit} tool calls and tools are now off. Write your reply now from the results you already have. A call answered with "Tool not executed" did not run: do not claim it did. Say what is missing and how to narrow the request.]`;
+  return `[Turn budget: this turn used all of its ${limit} tool calls and tools are now off. Write your reply now from the results you already have. A call answered with "Tool not executed" did not run: do not claim it did. If anything is missing, say what and how to narrow the request.]`;
 }
 
 /**

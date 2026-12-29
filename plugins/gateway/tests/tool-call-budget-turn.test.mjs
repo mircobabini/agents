@@ -9,7 +9,9 @@ import { handleTurn } from "../src/runtime/turn-handler.js";
 const DIR = mkdtempSync(join(tmpdir(), "tool-call-budget-turn-"));
 test.after(() => rmSync(DIR, { recursive: true, force: true }));
 
-test("a turn that uses up its tool calls writes the reply in the next step, without tools", async (t) => {
+// Runs a turn with a limit of 2 tool calls. The model asks for six pages at once,
+// then replies; the first `failures` reply requests get a 503.
+async function runTurn(t, { failures = 0 } = {}) {
   const env = { OPENAI_COMPATIBLE_API_KEY: "test-key", OPENAI_COMPATIBLE_BASE_URL: "http://mock-llm.local/v1" };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -34,6 +36,11 @@ test("a turn that uses up its tool calls writes the reply in the next step, with
       return new Response("page text", { status: 200, headers: { "Content-Type": "text/plain" } });
     }
     requests.push(JSON.parse(init.body));
+    if (requests.length > 1 && requests.length <= 1 + failures) {
+      return new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+        status: 503, headers: { "Content-Type": "application/json", "retry-after-ms": "1" },
+      });
+    }
     const message = requests.length === 1
       ? { role: "assistant", content: null, tool_calls: Array.from({ length: 6 }, (_, i) => ({
         id: `call_${i}`, type: "function", function: { name: "web_fetch", arguments: JSON.stringify({ url: `https://example.com/${i}` }) },
@@ -64,11 +71,31 @@ test("a turn that uses up its tool calls writes the reply in the next step, with
     text: "Compare these six pages",
   });
 
+  return { result, requests, fetched };
+}
+
+const toolResults = (request) => request.messages.filter((m) => m.role === "tool");
+
+function assertReplyRequest(request) {
+  assert.equal(toolResults(request).filter((m) => /page text/.test(m.content)).length, 2);
+  assert.equal(toolResults(request).filter((m) => /Tool not executed/.test(m.content)).length, 4);
+  assert.match(JSON.stringify(request.messages.at(-1)), /used all of its 2 tool calls and tools are now off/);
+  assert.ok(!request.tools?.length, "no tools offered for the reply");
+}
+
+test("a turn that uses up its tool calls writes the reply in the next step, without tools", async (t) => {
+  const { result, requests, fetched } = await runTurn(t);
   assert.equal(result.text, "Here is what I found.");
   assert.equal(fetched.length, 2, "only two pages were fetched");
   assert.equal(requests.length, 2, "one step of calls, then the reply");
-  const last = requests[1];
-  assert.equal(last.messages.filter((m) => m.role === "tool" && /Tool not executed/.test(m.content)).length, 4);
-  assert.match(JSON.stringify(last.messages.at(-1)), /used all of its 2 tool calls and tools are now off/);
-  assert.ok(!last.tools?.length, "no tools offered for the reply");
+  assertReplyRequest(requests[1]);
+});
+
+test("a provider error after the limit retries the reply with the tool results", async (t) => {
+  // Four failures use up the SDK's own retries, so the turn-level retry runs.
+  const { result, requests, fetched } = await runTurn(t, { failures: 4 });
+  assert.equal(result.text, "Here is what I found.");
+  assert.equal(fetched.length, 2, "nothing runs twice");
+  assert.equal(requests.length, 6);
+  assertReplyRequest(requests[5]);
 });

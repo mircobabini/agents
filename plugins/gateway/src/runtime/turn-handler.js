@@ -1299,8 +1299,11 @@ export function remainingTurnTimeoutMs({ timeoutMs, startedAt } = {}, now = Date
  * Non-retryable errors (auth, context length, bad request) throw immediately.
  * If a provider incident ever outlasts this, the move is a deliberate config
  * swap to a direct-API deployment profile, not an automatic model change.
+ *
+ * The retry starts the model over from `args.messages`, unless
+ * `resumeMessages()` returns the messages to continue from.
  */
-async function generateTextWithRecovery(args) {
+async function generateTextWithRecovery(args, { resumeMessages = () => null } = {}) {
   try {
     return await generateText({ maxRetries: 3, ...args });
   } catch (error) {
@@ -1309,7 +1312,8 @@ async function generateTextWithRecovery(args) {
     await sleep(2500 + Math.floor(Math.random() * 1500));
     // The retry starts the model over, so calls from the failed attempt don't count.
     resetRepeatGuard(args?.tools);
-    return await generateText({ maxRetries: 2, ...args });
+    const resumed = resumeMessages();
+    return await generateText({ maxRetries: 2, ...args, ...(resumed ? { messages: resumed } : {}) });
   }
 }
 
@@ -1889,7 +1893,11 @@ export async function handleTurn({ deployment, context, text, userText = text, i
   };
   try {
     result = await runWithTurnTimeout(
-      () => generateTextWithRecovery(requestArgs()),
+      () => generateTextWithRecovery(requestArgs(), {
+        // Tools are off once the call budget is used up, so a fresh start could
+        // not fetch anything again: continue from the results already there.
+        resumeMessages: () => (callBudget.exhausted() ? latestStepMessages : null),
+      }),
       { ...turnTimeoutOptions, stage: "main" },
     );
   } catch (error) {
