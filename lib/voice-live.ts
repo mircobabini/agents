@@ -261,9 +261,11 @@ export function isStrictVoiceConfirmation(text: string): boolean {
 /** A user turn that should get no spoken reply: filler only, and the assistant wasn't waiting on an answer. */
 export function shouldIgnoreTurn(
   text: string,
-  opts: { lastAssistantText?: string; agentName?: string } = {},
+  opts: { lastAssistantText?: string; agentName?: string; ambientMode?: boolean; wakeMatched?: boolean } = {},
 ): boolean {
-  return isFillerText(text, opts.agentName) && !invitesReply(opts.lastAssistantText ?? "");
+  // In ambient mode, a matched wake word or bare agent address ("Okay Flint", "Hey Flint?") must never be dropped as filler.
+  if (opts.ambientMode && opts.wakeMatched) return false;
+  return isFillerText(text, opts.ambientMode ? undefined : opts.agentName) && !invitesReply(opts.lastAssistantText ?? "");
 }
 
 function contentWords(text: string): Set<string> {
@@ -548,6 +550,8 @@ export type QueuedResponseKind = "user_turn" | "tool_output" | "background_updat
 export type QueuedResponseTask = {
   kind: QueuedResponseKind;
   events: Array<Record<string, unknown>>;
+  /** True when a background_update delivers a reply to a voice-initiated request (refreshes ambient follow-up). */
+  userInitiated?: boolean;
 };
 
 export type LiveResponseQueueOptions = {
@@ -555,6 +559,8 @@ export type LiveResponseQueueOptions = {
   watchdogMs?: number;
   /** Optional callback fired when the watchdog unwedges a stalled dispatch. */
   onWatchdogReset?: () => void;
+  /** Optional callback fired right before a queued task dispatches (used to track user-initiated vs background responses). */
+  onDispatch?: (kind: QueuedResponseKind, userInitiated?: boolean) => void;
 };
 
 /**
@@ -570,6 +576,7 @@ export class LiveResponseQueue {
   private readonly sendEvent: (event: Record<string, unknown>) => boolean;
   private readonly watchdogMs: number;
   private readonly onWatchdogReset?: () => void;
+  private readonly onDispatch?: (kind: QueuedResponseKind, userInitiated?: boolean) => void;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -579,6 +586,7 @@ export class LiveResponseQueue {
     this.sendEvent = sendEvent;
     this.watchdogMs = Math.max(0, opts.watchdogMs ?? DEFAULT_RESPONSE_WATCHDOG_MS);
     this.onWatchdogReset = opts.onWatchdogReset;
+    this.onDispatch = opts.onDispatch;
   }
 
   get isActive(): boolean {
@@ -685,6 +693,7 @@ export class LiveResponseQueue {
   private dispatch(task: QueuedResponseTask): boolean {
     this.active = true;
     this.lastDispatched = task;
+    this.onDispatch?.(task.kind, task.userInitiated);
     let allSent = true;
     for (const ev of task.events) {
       if (!this.sendEvent(ev)) {

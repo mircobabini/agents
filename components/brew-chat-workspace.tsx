@@ -5203,6 +5203,10 @@ export function BrewChatWorkspace() {
           liveConnected: false,
           liveSuspended: false,
           pendingDecision: null,
+          ambientWakePhrase: voice.ambientWakePhrase,
+          ambientStandby: false,
+          ambientFollowUpRemainingSec: 0,
+          ambientPendingUpdatesCount: 0,
         }
       : voice),
     [voice],
