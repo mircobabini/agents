@@ -418,6 +418,7 @@ export function buildVerificationRegenMessages({
   issues = [],
   toolSummary = "",
   availableTools = "",
+  removedTools = [],
 } = {}) {
   return [
     ...messages,
@@ -425,7 +426,7 @@ export function buildVerificationRegenMessages({
     {
       role: "user",
       content: [
-        formatVerifierFeedback(issues, { availableTools }),
+        formatVerifierFeedback(issues, { availableTools, removedTools }),
         "",
         "--- Tool results already produced in this turn ---",
         toolSummary || "(no tools were used in this turn)",
@@ -487,6 +488,7 @@ export function buildVerificationRegenRequest({
   issues,
   toolSummary,
   availableTools,
+  removedTools,
   temperature,
   maxOutputTokens,
   providerOptions,
@@ -500,6 +502,7 @@ export function buildVerificationRegenRequest({
       issues,
       toolSummary,
       availableTools,
+      removedTools,
     }),
     temperature,
     maxOutputTokens,
@@ -566,6 +569,18 @@ export function summarizeAvailableTools(tools, skillNames = []) {
     toolNames.length ? `Tools: ${toolNames.join(", ")}` : "",
     skills.length ? `Skills this user can run: ${skills.join(", ")}` : "",
   ].filter(Boolean).join("\n");
+}
+
+/**
+ * Tool surface for the verification reviser: everything the user has, plus the
+ * names that context compaction dropped from this turn. The dropped ones still
+ * work in a shorter thread, so they must not read as missing.
+ */
+export function describeReviserTools({ grantedTools, activeTools, skillNames = [] } = {}) {
+  return {
+    availableTools: summarizeAvailableTools(grantedTools, skillNames),
+    removedTools: Object.keys(grantedTools || {}).filter((name) => !Object.hasOwn(activeTools || {}, name)).sort(),
+  };
 }
 
 export function collectToolsUsed(result) {
@@ -1739,6 +1754,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
     };
   }
 
+  const grantedTools = activeTools;
   // Gate the tool strip on the window-derived line, not the hygiene cap: a
   // workspace/channel input_budget_tokens compacts history and dynamic
   // context, but only genuine context-wall pressure may touch tool schemas.
@@ -2055,7 +2071,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
       VERIFY_EVIDENCE_CHARS,
       VERIFY_EVIDENCE_TOTAL_CHARS,
     );
-    const availableTools = summarizeAvailableTools(activeTools, visibleSkillNames(acl, promptSkills));
+    const skillNames = visibleSkillNames(acl, promptSkills);
     const verdict = await verifyDraft({
       config: {
         ...verificationConfig,
@@ -2073,7 +2089,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
         markThreadStarter: systemParts.historyFormat?.markThreadStarter === true,
       }),
       toolSummary: verificationToolSummary,
-      availableTools,
+      availableTools: summarizeAvailableTools(activeTools, skillNames),
       memories,
       channelHistory: systemParts.channelHistory,
       draft: responseText,
@@ -2107,7 +2123,7 @@ export async function handleTurn({ deployment, context, text, userText = text, i
           draft: responseText,
           issues: verdict.issues,
           toolSummary: verificationToolSummary,
-          availableTools,
+          ...describeReviserTools({ grantedTools, activeTools, skillNames }),
           temperature,
           maxOutputTokens,
           providerOptions: providerOptionsForModel(modelDefinition, effectivePolicy),

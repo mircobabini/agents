@@ -377,7 +377,10 @@ test("verifier feedback tells the reviser which tools the assistant has", () => 
     availableTools: "Tools: save_document, search_documents",
   });
   assert.match(listed, /Tools: save_document, search_documents/);
-  assert.match(listed, /Never say that a listed one.*is missing, disabled.*even when an item above asks for it/);
+  assert.match(listed, /Never say that a listed one.*is missing, disabled.*even when an item above, whatever its type, says it is not available/);
+  // A real restriction on a listed tool is not an availability claim.
+  assert.match(listed, /Only when an item states a rule against using a listed one in this situation .* say that rule and do not offer the action/);
+  assert.doesNotMatch(listed, /too long/);
   // A tool that is really missing must still be reported as missing.
   assert.match(listed, /One that is absent from the list is really unavailable: say so/);
   assert.match(listed, /If no listed tool can do it, say plainly.*do not suggest asking again/);

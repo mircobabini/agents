@@ -277,13 +277,16 @@ export function parseVerifierVerdict(raw) {
   };
 }
 
-export function formatVerifierFeedback(issues = [], { availableTools = "" } = {}) {
+export function formatVerifierFeedback(issues = [], { availableTools = "", removedTools = [] } = {}) {
   if (!issues.length) return "";
   // The revision call carries no tools, so without this list the reviser reads
   // its own empty tool surface as a missing permission and tells the user that
   // a tool they do have is not enabled.
+  const removedNote = removedTools.length
+    ? `\n- This conversation got too long, so these listed tools were removed for this turn only: ${removedTools.join(", ")}. When an action needs one of them, say the thread is too long for it and ask the user to retry in a new thread.`
+    : "";
   const toolList = availableTools
-    ? `\n- Every tool and skill in the list below is available to the assistant for this user. Never say that a listed one, or what it does, is missing, disabled, or must be enabled by somebody, even when an item above asks for it. One that is absent from the list is really unavailable: say so when it is the reason.\n\n${availableTools}\n`
+    ? `\n- Every tool and skill in the list below is available to the assistant for this user. Never say that a listed one, or what it does, is missing, disabled, or must be enabled by somebody, even when an item above, whatever its type, says it is not available: that part of the item is wrong. Only when an item states a rule against using a listed one in this situation (for example, no writes in public channels) say that rule and do not offer the action. One that is absent from the list is really unavailable: say so when it is the reason.${removedNote}\n\n${availableTools}\n`
     : "";
   const lines = issues.map((issue, index) => {
     const label = issue.severity === "block" ? "BLOCK" : "warn";
