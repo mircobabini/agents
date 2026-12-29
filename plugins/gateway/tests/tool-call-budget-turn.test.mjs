@@ -98,4 +98,6 @@ test("a provider error after the limit retries the reply with the tool results",
   assert.equal(fetched.length, 2, "nothing runs twice");
   assert.equal(requests.length, 6);
   assertReplyRequest(requests[5]);
+  assert.deepEqual(result.toolsUsed, ["web_fetch"], "the calls made before the error stay on record");
+  assert.equal(result.usage?.steps, 2, "usage covers the whole turn");
 });

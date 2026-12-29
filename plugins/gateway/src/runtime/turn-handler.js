@@ -1891,15 +1891,24 @@ export async function handleTurn({ deployment, context, text, userText = text, i
     finalize: finalizeTimedOutTurn,
     abortSignal,
   };
+  let resumedAfterError = false;
   try {
     result = await runWithTurnTimeout(
       () => generateTextWithRecovery(requestArgs(), {
         // Tools are off once the call budget is used up, so a fresh start could
         // not fetch anything again: continue from the results already there.
-        resumeMessages: () => (callBudget.exhausted() ? latestStepMessages : null),
+        resumeMessages: () => {
+          resumedAfterError = callBudget.exhausted();
+          return resumedAfterError ? latestStepMessages : null;
+        },
       }),
       { ...turnTimeoutOptions, stage: "main" },
     );
+    // A resumed call only knows its own steps. Verification, uploads, the tool
+    // trace and usage read the whole turn, so give back the steps before it.
+    if (resumedAfterError && !result.timedOut) {
+      Object.defineProperty(result, "steps", { value: [...completedSteps], configurable: true });
+    }
   } catch (error) {
     if (!isContextLengthError(error)) throw error;
     contextRetryError = error;
