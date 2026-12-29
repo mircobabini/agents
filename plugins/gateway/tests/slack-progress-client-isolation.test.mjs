@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { webApi } from "@slack/bolt";
+import { PROGRESS_CLIENT_OPTIONS } from "../src/platforms/slack/progress-updater.js";
 
 // A fake Slack API: chat.update is always rate limited, everything else is ok.
 function fakeSlack() {
@@ -34,14 +35,18 @@ test("a rate-limited progress client does not delay replies on the main client",
     const progress = new webApi.WebClient("xoxb-test", {
       slackApiUrl: url,
       logger: quietLogger,
-      rejectRateLimitedCalls: true,
-      retryConfig: { retries: 0 },
+      ...PROGRESS_CLIENT_OPTIONS,
     });
 
     // A burst of progress edits, all rate limited.
     const edits = Array.from({ length: 20 }, () =>
       progress.chat.update({ channel: "C_TEST_001", ts: "1.000001", text: "working" }).then(() => "ok", () => "rejected"));
-    const results = await Promise.all(edits);
+    let deadline;
+    const results = await Promise.race([
+      Promise.all(edits),
+      new Promise((resolve) => { deadline = setTimeout(resolve, 5000, ["still waiting for the retry-after"]); }),
+    ]);
+    clearTimeout(deadline);
     assert.ok(results.every((r) => r === "rejected"), "rate-limited edits fail fast instead of retrying");
 
     const started = Date.now();

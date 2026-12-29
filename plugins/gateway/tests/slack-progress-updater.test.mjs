@@ -95,3 +95,20 @@ test("settle drops queued text but keeps accepting updates", async () => {
   await time.advance(0);
   assert.deepEqual(sent, ["first", "after interim"]);
 });
+
+test("a rate-limited edit waits for the retry-after Slack asked for", async () => {
+  const time = fakeTime();
+  const attempts = [];
+  const progress = createProgressUpdater({
+    send: async (t) => { attempts.push(t); if (attempts.length === 1) throw Object.assign(new Error("ratelimited"), { retryAfter: 30 }); },
+    ...time,
+  });
+  progress.update("a");
+  await time.advance(0);
+  progress.update("b");
+  await time.advance(29_000);
+  assert.deepEqual(attempts, ["a"], "nothing is sent while rate limited");
+  progress.update("c");
+  await time.advance(1000);
+  assert.deepEqual(attempts, ["a", "c"]);
+});

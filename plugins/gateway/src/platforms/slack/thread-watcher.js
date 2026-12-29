@@ -28,7 +28,8 @@ const LISTEN_ONLY_PATTERNS = [
 ];
 
 export class SlackThreadWatcher {
-  constructor({ deployment, slackClient, progressClient = null, botUserId, botToken, workspace, workspaceId = null, sessionBridge = null, rememberOwnPost = null, nativeStatus = null, logger = console, helpers, responseDecider = shouldRespond }) {
+  constructor({ deployment, slackClient, progressClient = null, botUserId, botToken, workspace, workspaceId = null, sessionBridge = null, rememberOwnPost = null, nativeStatus = null, logger = console, helpers, responseDecider = shouldRespond, turnHandler = handleTurn }) {
+    this.turnHandler = turnHandler;
     this.deployment = deployment;
     this.nativeStatus = nativeStatus;
     this.rememberOwnPost = typeof rememberOwnPost === "function" ? rememberOwnPost : () => {};
@@ -444,7 +445,7 @@ export class SlackThreadWatcher {
         };
         let result;
         try {
-          result = await handleTurn({
+          result = await this.turnHandler({
             deployment: this.deployment,
             context,
             text: cleanText,

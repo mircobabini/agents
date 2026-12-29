@@ -7,6 +7,17 @@
 // edit in flight, sends at most one per `minIntervalMs`, and always sends the
 // latest text (intermediate states are dropped). Callers never wait on it.
 
+/**
+ * Options of the WebClient that sends progress edits. A rate-limited edit is
+ * dropped instead of pausing the client's queue, and the timeout bounds how long
+ * a stalled edit can hold the final reply, which waits for the edit in flight.
+ */
+export const PROGRESS_CLIENT_OPTIONS = Object.freeze({
+  rejectRateLimitedCalls: true,
+  retryConfig: { retries: 0 },
+  timeout: 10_000,
+});
+
 export function createProgressUpdater({
   send,
   minIntervalMs = 1000,
@@ -28,8 +39,11 @@ export function createProgressUpdater({
     lastSentAt = now();
     inFlight = Promise.resolve()
       .then(() => send(text))
-      .catch(() => {
-        // Progress display is best-effort.
+      .catch((err) => {
+        // Progress display is best-effort. When Slack says how long to wait
+        // (seconds), the next edit goes out only after that.
+        const retryAfter = Number(err?.retryAfter);
+        if (retryAfter > 0) lastSentAt = now() + retryAfter * 1000 - minIntervalMs;
       })
       .finally(() => {
         inFlight = null;

@@ -9,7 +9,7 @@ import { getOrCreateConversationSession, getWatchedThread, stopWatchingThread, s
 import { buildAssistantTurnMetadata } from "../../history/tool-trace.js";
 import { SlackThreadWatcher } from "./thread-watcher.js";
 import { SlackUserIdentities } from "./user-identities.js";
-import { createProgressUpdater } from "./progress-updater.js";
+import { PROGRESS_CLIENT_OPTIONS, createProgressUpdater } from "./progress-updater.js";
 import { appendSlackFooters, buildModelFooter, buildProgressLine, buildSlackBlocks, buildToolsFooter, planSlackReply } from "./status-formatter.js";
 import { handleReaction } from "../../runtime/skills/index.js";
 import { handleWatchdogReply } from "../../runtime/skills/watchdog.js";
@@ -291,10 +291,7 @@ export class SlackWorkspaceClient {
     this.workspaceId = auth.team_id;
     // Progress edits get their own client, with its own request queue: on a 429
     // it drops the call instead of pausing the queue replies go through.
-    this.progressClient = new webApi.WebClient(this.botToken, {
-      rejectRateLimitedCalls: true,
-      retryConfig: { retries: 0 },
-    });
+    this.progressClient = new webApi.WebClient(this.botToken, PROGRESS_CLIENT_OPTIONS);
     this.userIdentities = new SlackUserIdentities({
       identities: this.userIdentityConfig,
       botClient: this.app.client,
