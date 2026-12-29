@@ -18,6 +18,31 @@ function listAllows(list, value) {
   return list.includes(value);
 }
 
+const WORD_CHAR = "[\\p{L}\\p{N}]";
+
+/**
+ * Pattern for a topic with `whole_words: true`: the keyword must not be glued
+ * to other letters or digits ("sla" is not in "slack"). A trailing `*` keeps
+ * the end open for plurals and inflections ("invoice*" matches "invoices").
+ * An edge that is itself punctuation needs no boundary, so URLs still match.
+ */
+export function wholeWordPattern(keyword) {
+  const raw = String(keyword).toLowerCase().trim();
+  const openEnd = raw.endsWith("*");
+  const word = openEnd ? raw.slice(0, -1) : raw;
+  if (!word) return null;
+  const body = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const before = /^[\p{L}\p{N}]/u.test(word) ? `(?<!${WORD_CHAR})` : "";
+  const after = !openEnd && /[\p{L}\p{N}]$/u.test(word) ? `(?!${WORD_CHAR})` : "";
+  return new RegExp(`${before}${body}${after}`, "u");
+}
+
+function keywordMatches(keyword, haystack, wholeWords) {
+  if (!keyword) return false;
+  if (!wholeWords) return haystack.includes(String(keyword).toLowerCase());
+  return wholeWordPattern(keyword)?.test(haystack) ?? false;
+}
+
 // Returns the topic config entries whose scope and keywords match this turn,
 // without reading topic files from disk.
 export function matchTopicContexts(config, text, history = [], context = {}) {
@@ -34,7 +59,7 @@ export function matchTopicContexts(config, text, history = [], context = {}) {
     if (!listAllows(topic?.permission_levels, context?.permissionLevel)) return false;
     const keywords = Array.isArray(topic?.keywords) ? topic.keywords : [];
     if (!topic?.file || !keywords.length) return false;
-    return keywords.some((kw) => kw && haystack.includes(String(kw).toLowerCase()));
+    return keywords.some((kw) => keywordMatches(kw, haystack, topic.whole_words === true));
   });
 }
 
