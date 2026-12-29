@@ -111,6 +111,14 @@ import { ComposerActions, useComposerDictation } from "./composer-actions";
 import { FloatingVoicePill, VoiceOrbDock } from "./voice-orb-dock";
 import { useVoiceMode, type ComposerVoice } from "@/lib/use-voice-mode";
 import { isVoiceModeAllowed, isWorkspaceVoicePending, type VoiceAssistantMessage, type VoiceBlockedState } from "@/lib/voice";
+import {
+  decideWorkspaceUiAction,
+  formatWorkspaceUiPromptMeta,
+  WorkspaceUiEventDeduper,
+  type WorkspaceUiGuardReason,
+  type WorkspaceUiResolvedTarget,
+} from "@/lib/workspace-ui-client";
+import type { WorkspaceUiActionEvent } from "@/lib/workspace-ui-events";
 
 const EMPTY_VOICE_MESSAGES: VoiceAssistantMessage[] = [];
 import { ContextMeter, type ContextReading } from "./sessions/context-meter";
@@ -666,6 +674,22 @@ export function BrewChatWorkspace() {
   // Bumped when the user picks All files: the Files view closes any open file and shows the tree.
   const [wsShowTree, setWsShowTree] = useState(0);
   const [wsFilesRefreshing, setWsFilesRefreshing] = useState(false);
+  const wsFilesDirtyRef = useRef(false);
+  const handleWsFilesDirtyChange = useCallback((dirty: boolean) => {
+    wsFilesDirtyRef.current = dirty;
+  }, []);
+  const uiActionDeduperRef = useRef<WorkspaceUiEventDeduper | null>(null);
+  if (!uiActionDeduperRef.current) uiActionDeduperRef.current = new WorkspaceUiEventDeduper();
+  const [pendingUiAction, setPendingUiAction] = useState<{
+    event: WorkspaceUiActionEvent;
+    target: WorkspaceUiResolvedTarget;
+    reason: WorkspaceUiGuardReason;
+  } | null>(null);
+  const applyWorkspaceUiTargetRef = useRef<(target: WorkspaceUiResolvedTarget, fromPrompt?: boolean) => void>(() => {});
+  const handleWorkspaceUiActionRef = useRef<(ev: WorkspaceUiActionEvent) => void>(() => {});
+  const handleWorkspaceUiAction = useCallback((ev: WorkspaceUiActionEvent) => {
+    handleWorkspaceUiActionRef.current(ev);
+  }, []);
   const sessionFilesRefreshAt = useRef(0);
   const [wsVersionsNonce, setWsVersionsNonce] = useState(0);
   const [pendingDiff, setPendingDiff] = useState<PendingDiff | null>(null);
@@ -2918,6 +2942,7 @@ export function BrewChatWorkspace() {
     viewingThreadId: centerView === "chat" && pageVisible && activeThreadId && !inboxCoversThread ? activeThreadId : null,
     // Only the notifier tab (and installed app windows, for the badge) keep their stream open while hidden.
     listenWhileHidden: (notifyReplies && replyNotifier.isNotifier) || badgeLive,
+    onUiAction: handleWorkspaceUiAction,
     onNewReply: (row, before) => {
       if (getCachedThread(row.id)) { forgetThread(row.id); prefetchThread(row.id); }
       // A reply that comes with a new card or a block gets that notification instead; this device's pushes cover session replies.
@@ -3540,6 +3565,54 @@ export function BrewChatWorkspace() {
   const handleOpenWorkspaceFile = useCallback((relPath: string) => {
     openWorkspaceFileActionRef.current(relPath);
   }, []);
+
+  // Single applier for SSE + Live Voice 3rd-column workspace UI actions (deduped by event id, non-destructive when editing/away/mobile).
+  applyWorkspaceUiTargetRef.current = (target: WorkspaceUiResolvedTarget, fromPrompt = false) => {
+    if (fromPrompt) {
+      if (centerView !== "chat") setCenterView("chat");
+      setContextEditTarget(null);
+      setSkillEditTarget(null);
+    }
+    if (!layout.artifactOpen) layout.toggleArtifact();
+    if (target.kind === "open_file") {
+      const nonce = Math.max(Date.now(), wsOpenPathNonceRef.current + 1);
+      wsOpenPathNonceRef.current = nonce;
+      setWsOpenPath({ path: target.path, nonce });
+      setWsFileFrom("all");
+      showWsView("files");
+    } else if (target.kind === "open_artifact") {
+      setWsActiveArtifactId(`wsfile:${target.path}`);
+      showWsView("artifacts");
+    } else {
+      showWsView(target.view);
+    }
+  };
+  handleWorkspaceUiActionRef.current = (ev: WorkspaceUiActionEvent) => {
+    if (!ev || typeof ev.id !== "string" || !ev.id) return;
+    if (uiActionDeduperRef.current?.seenOrMark(ev.id)) return;
+    const decision = decideWorkspaceUiAction(ev, {
+      activeThreadId,
+      wsHasPanel,
+      wsCanFiles: wsCanFilesEarly,
+      decisionsViewOn,
+      centerView,
+      contextEditOpen: contextEditTarget !== null,
+      skillEditOpen: skillEditTarget !== null,
+      filesEditorDirty: wsFilesDirtyRef.current,
+      isMobile,
+    });
+    if (decision.kind === "ignore") return;
+    if (decision.kind === "prompt") {
+      setPendingUiAction({ event: ev, target: decision.target, reason: decision.reason });
+      return;
+    }
+    setPendingUiAction(null);
+    applyWorkspaceUiTargetRef.current(decision.target);
+  };
+  useEffect(() => {
+    setPendingUiAction(null);
+    wsFilesDirtyRef.current = false;
+  }, [activeThreadId]);
   const wsFileLinksRoot = wsHasPanel && wsCanFilesEarly && !activeWorkspace?.files_blocked && activeWorkspace?.kind !== "virtual"
     ? normalizeWorkspaceRootPath(activeWorkspace?.root_path)
     : null;
@@ -5091,6 +5164,8 @@ export function BrewChatWorkspace() {
     },
     onSendChatMessage: sendPlainChatDecisionMessage,
     onRefreshDecisions: () => setDecisionsRefreshNonce((n) => n + 1),
+    hasWorkspaceFiles: Boolean(wsHasPanel && wsCanFilesEarly && !activeWorkspace?.files_blocked && activeWorkspace?.kind !== "virtual"),
+    onWorkspaceUiAction: handleWorkspaceUiAction,
   });
   voiceRef.current = voice;
 
@@ -5256,6 +5331,7 @@ export function BrewChatWorkspace() {
             setWsFileFrom("all");
             return false;
           }}
+          onDirtyChange={handleWsFilesDirtyChange}
           onRefreshingChange={setWsFilesRefreshing}
           onShowAllFiles={projectFocus.showAll}
           onWorkspaceChange={handleSetWorkspace}
@@ -5585,6 +5661,50 @@ export function BrewChatWorkspace() {
   return (
     <main className="relative h-full min-h-0 flex-1 overflow-hidden" style={{ background: "var(--fg-page-bg)", color: "var(--fg-text)" }}>
       {appUpdate.visible && <UpdateBanner onDismiss={appUpdate.dismiss} onReload={appUpdate.reload} />}
+      {pendingUiAction && pendingUiAction.event.threadId === activeThreadId && (() => {
+        const promptMeta = formatWorkspaceUiPromptMeta(
+          pendingUiAction.target,
+          pendingUiAction.reason,
+          activeAgent?.name ?? branding.appName,
+        );
+        return (
+          <div
+            aria-live="polite"
+            className="pointer-events-auto fixed bottom-24 inset-x-3 z-50 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:max-w-md"
+            role="status"
+            style={{ background: "var(--fg-elevated)", borderColor: "var(--fg-elevated-border)", color: "var(--fg-text)" }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate">{promptMeta.title}</div>
+              {promptMeta.warning && (
+                <div className="mt-0.5 text-[11px]" style={{ color: "var(--fg-state-attention, rgb(245, 158, 11))" }}>
+                  {promptMeta.warning}
+                </div>
+              )}
+            </div>
+            <button
+              className="shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition hover:opacity-90"
+              onClick={() => {
+                const pending = pendingUiAction;
+                setPendingUiAction(null);
+                applyWorkspaceUiTargetRef.current(pending.target, true);
+              }}
+              style={{ background: "var(--fg-accent)", color: "var(--fg-accent-text)" }}
+              type="button"
+            >
+              {promptMeta.openLabel}
+            </button>
+            <button
+              className="shrink-0 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
+              onClick={() => setPendingUiAction(null)}
+              style={{ borderColor: "var(--fg-elevated-border)", color: "var(--fg-text-muted)" }}
+              type="button"
+            >
+              Dismiss
+            </button>
+          </div>
+        );
+      })()}
       {/* Mobile backdrop — tap to close the right pane overlay */}
       {isMobile && rightPaneOpen && (
         <div
