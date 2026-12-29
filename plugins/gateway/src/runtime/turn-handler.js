@@ -48,6 +48,7 @@ import {
 import { buildTemporalContextBlock, buildRecentCalendarLine } from "./time-context.js";
 import { resolveTurnTimeoutMs, resolveFinalizeTimeoutMs } from "./turn-budget.js";
 import { wrapToolsWithRepeatGuard, resolveRepeatCallLimit, resolveRepeatCallExempt, resetRepeatGuard } from "./repeat-call-guard.js";
+import { resolveToolCallBudget, wrapToolsWithCallBudget } from "./tool-call-budget.js";
 
 function normalizeMessageRole(role) {
   return role === "assistant" ? "assistant" : "user";
@@ -1614,7 +1615,12 @@ export async function handleTurn({ deployment, context, text, userText = text, i
     imageAnalysisModel,
     client: skillClient,
   });
-  let activeTools = wrapToolsWithRepeatGuard(tools, {
+  // Inside the repeat guard, so a blocked repeat does not use up the budget.
+  const budgetedTools = wrapToolsWithCallBudget(tools, {
+    limit: resolveToolCallBudget(acl),
+    onExceeded: ({ name, limit }) => logContextEvent("tool_call_budget_exceeded", { tool: name, limit }),
+  });
+  let activeTools = wrapToolsWithRepeatGuard(budgetedTools, {
     limit: resolveRepeatCallLimit(acl),
     exempt: resolveRepeatCallExempt(acl),
     onBlocked: ({ name, count, limit }) => logContextEvent("repeat_call_blocked", { tool: name, count, limit }),
