@@ -8,6 +8,8 @@ AutoMem semantic memory turn it into a full agent you can host yourself.
 > **New here?** See [docs/getting-started.md](docs/getting-started.md) for a
 > full server setup, or keep reading for the local-dev quickstart.
 
+Release notes live in [CHANGELOG.md](CHANGELOG.md).
+
 ## Local Dev
 
 ```bash
