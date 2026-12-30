@@ -1,7 +1,7 @@
 /**
  * Inline Voice Mode TTS, server side: validate synthesis requests, resolve per-agent
- * voice overrides strictly server-side, and stream audio from an OpenAI-compatible
- * /v1/audio/speech endpoint or an xAI /v1/tts endpoint.
+ * voice overrides strictly server-side, and synthesize audio via Google Gemini TTS
+ * (default), xAI /v1/tts, or an OpenAI-compatible /v1/audio/speech endpoint.
  * Route: app/api/voice/speak/route.ts.
  */
 
@@ -9,26 +9,82 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   clampVoiceSpeechRate,
+  normalizeGeminiVoiceOverride,
+  normalizeTtsVoiceOverride,
   normalizeVoiceOverride,
   normalizeVoiceTonePreset,
   sanitizeVoiceCustomStyleNote,
   type VoiceTonePreset,
 } from "./voice";
 
-export const DEFAULT_TTS_BASE_URL = "https://api.openai.com";
-export const DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
-export const DEFAULT_TTS_VOICE = "alloy";
+export const DEFAULT_TTS_BASE_URL = "https://generativelanguage.googleapis.com";
+export const DEFAULT_TTS_MODEL = "gemini-3.8-flash-lite-tts";
+export const DEFAULT_TTS_VOICE = "Aoede";
 export const DEFAULT_TTS_FORMAT = "mp3";
 export const DEFAULT_TTS_LANGUAGE = "auto";
 export const VOICE_TTS_MAX_CHARS = 4096;
 export const AGENT_VOICE_INSTRUCTIONS_MAX_CHARS = 250;
 /** Raw HTTP body byte cap enforced before JSON.parse. */
 export const VOICE_TTS_MAX_BODY_BYTES = 32 * 1024;
+/** Max upstream Gemini JSON response size buffered before JSON.parse. */
+export const GEMINI_TTS_MAX_RESPONSE_BYTES = 24 * 1024 * 1024;
+const OPENAI_DEFAULT_TTS_BASE_URL = "https://api.openai.com";
+const OPENAI_DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
+const OPENAI_DEFAULT_TTS_VOICE = "alloy";
+const DEFAULT_GEMINI_PCM_SAMPLE_RATE = 24_000;
 const VOICE_NAME_MAX_CHARS = 128;
 const VOICE_TTS_TIMEOUT_MS = 45_000;
 
+export type TtsProvider = "gemini" | "xai" | "openai-compat";
+
 const SAFE_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const XAI_HOSTS = new Set(["api.x.ai", "api.grok.com"]);
+const GEMINI_HOSTS = new Set(["generativelanguage.googleapis.com"]);
+
+/** All verified prebuilt voices accepted by Gemini TTS models. */
+export const GEMINI_TTS_PREBUILT_VOICES = [
+  "Achernar",
+  "Achird",
+  "Algenib",
+  "Algieba",
+  "Alnilam",
+  "Aoede",
+  "Autonoe",
+  "Callirrhoe",
+  "Charon",
+  "Despina",
+  "Enceladus",
+  "Erinome",
+  "Fenrir",
+  "Gacrux",
+  "Iapetus",
+  "Kore",
+  "Laomedeia",
+  "Leda",
+  "Orus",
+  "Puck",
+  "Pulcherrima",
+  "Rasalgethi",
+  "Sadachbia",
+  "Sadaltager",
+  "Schedar",
+  "Sulafat",
+  "Umbriel",
+  "Vindemiatrix",
+  "Zephyr",
+  "Zubenelgenubi",
+] as const;
+
+const GEMINI_TTS_VOICE_BY_LOWER = new Map<string, string>(
+  GEMINI_TTS_PREBUILT_VOICES.map((voice) => [voice.toLowerCase(), voice]),
+);
+
+const warnedInvalidGeminiVoices = new Set<string>();
+
+/** Reset the once-per-voice Gemini fallback warning set (used by tests). */
+export function resetWarnedGeminiVoices(): void {
+  warnedInvalidGeminiVoices.clear();
+}
 
 const CONTENT_TYPE_BY_FORMAT: Record<string, string> = {
   mp3: "audio/mpeg",
@@ -89,7 +145,7 @@ export function validateSpeakRequest(body: unknown): SpeakRequestInput {
     if (clean) agentId = clean;
   }
 
-  const voiceOverride = normalizeVoiceOverride(obj.voiceOverride) ?? undefined;
+  const voiceOverride = normalizeTtsVoiceOverride(obj.voiceOverride) ?? undefined;
   const tonePreset =
     typeof obj.tonePreset === "string" ? normalizeVoiceTonePreset(obj.tonePreset) : undefined;
   const speechRate =
@@ -150,6 +206,56 @@ export async function readBoundedBodyText(request: Request, maxBytes = VOICE_TTS
   return new TextDecoder().decode(combined);
 }
 
+/** Normalize any supported Gemini TTS prebuilt voice name into canonical casing, or null if unsupported. */
+export function normalizeGeminiTtsVoice(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase();
+  return clean ? (GEMINI_TTS_VOICE_BY_LOWER.get(clean) ?? null) : null;
+}
+
+/** True when the configured model targets a Gemini TTS model (e.g. gemini-3.8-flash-lite-tts). */
+export function isGeminiTtsModel(model?: string): boolean {
+  const resolved = (model || "").trim().toLowerCase();
+  return resolved.startsWith("gemini-");
+}
+
+/**
+ * Resolve the effective base URL when VOICE_TTS_BASE_URL is unset:
+ * explicit non-Gemini VOICE_TTS_MODEL (e.g. tts-1, gpt-4o-mini-tts) stays on api.openai.com
+ * so legacy configs never route OpenAI keys to Google; otherwise defaults to Gemini.
+ */
+function resolveEffectiveTtsBaseUrl(rawBaseUrl?: string, model?: string): string {
+  const explicitBase = (rawBaseUrl || "").trim();
+  if (explicitBase) return explicitBase;
+  const explicitModel = (model || "").trim();
+  if (explicitModel && !isGeminiTtsModel(explicitModel)) {
+    return OPENAI_DEFAULT_TTS_BASE_URL;
+  }
+  return DEFAULT_TTS_BASE_URL;
+}
+
+/** True when the resolved TTS URL targets a Gemini :generateContent endpoint. */
+export function isGeminiTtsEndpoint(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    if (path.endsWith(":generateContent")) return true;
+    return GEMINI_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** True when the effective base URL targets Google's generativelanguage.googleapis.com host. */
+export function isGeminiTtsBaseUrl(rawBaseUrl?: string, model?: string): boolean {
+  const effective = resolveEffectiveTtsBaseUrl(rawBaseUrl, model);
+  try {
+    return GEMINI_HOSTS.has(new URL(effective).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 /** True when the resolved TTS URL targets an xAI /v1/tts endpoint. */
 export function isXaiTtsEndpoint(urlStr: string): boolean {
   try {
@@ -162,10 +268,20 @@ export function isXaiTtsEndpoint(urlStr: string): boolean {
   }
 }
 
-/** Build the upstream TTS speech URL, routing xAI hosts to /v1/tts and OpenAI-compatible hosts to /v1/audio/speech. */
-export function buildTtsSpeechUrl(rawBaseUrl?: string): string {
-  const trimmed = (rawBaseUrl || DEFAULT_TTS_BASE_URL).trim().replace(/\/+$/, "");
-  if (!trimmed) return `${DEFAULT_TTS_BASE_URL}/v1/audio/speech`;
+/** Classify a built TTS target URL into its wire-protocol provider. */
+export function resolveTtsProvider(urlStr: string): TtsProvider {
+  if (isGeminiTtsEndpoint(urlStr)) return "gemini";
+  if (isXaiTtsEndpoint(urlStr)) return "xai";
+  return "openai-compat";
+}
+
+/**
+ * Build the upstream TTS speech URL, routing Gemini hosts to /v1beta/models/<model>:generateContent,
+ * xAI hosts to /v1/tts, and OpenAI-compatible hosts (or explicit non-Gemini models with no base URL)
+ * to /v1/audio/speech.
+ */
+export function buildTtsSpeechUrl(rawBaseUrl?: string, model?: string): string {
+  const trimmed = resolveEffectiveTtsBaseUrl(rawBaseUrl, model).replace(/\/+$/, "");
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -176,6 +292,20 @@ export function buildTtsSpeechUrl(rawBaseUrl?: string): string {
     throw new VoiceTtsError("Voice synthesis endpoint URL must use http or https.", 503);
   }
   const path = parsed.pathname.replace(/\/+$/, "");
+  if (path.endsWith(":generateContent")) {
+    return `${parsed.origin}${path}${parsed.search}`;
+  }
+  if (GEMINI_HOSTS.has(parsed.hostname.toLowerCase())) {
+    const resolvedModel = (model || "").trim() || DEFAULT_TTS_MODEL;
+    const encodedModel = encodeURIComponent(resolvedModel);
+    if (path.endsWith("/v1beta/models")) {
+      return `${parsed.origin}${path}/${encodedModel}:generateContent${parsed.search}`;
+    }
+    if (path.endsWith("/v1beta")) {
+      return `${parsed.origin}${path}/models/${encodedModel}:generateContent${parsed.search}`;
+    }
+    return `${parsed.origin}${path}/v1beta/models/${encodedModel}:generateContent${parsed.search}`;
+  }
   if (path.endsWith("/v1/audio/speech") || path.endsWith("/v1/tts")) {
     return `${parsed.origin}${path}${parsed.search}`;
   }
@@ -186,22 +316,28 @@ export function buildTtsSpeechUrl(rawBaseUrl?: string): string {
   return `${parsed.origin}${path}/${isXaiHost ? "v1/tts" : "v1/audio/speech"}${parsed.search}`;
 }
 
-/** True when the configured base URL targets api.openai.com. */
-export function isOpenAiTtsBaseUrl(rawBaseUrl?: string): boolean {
-  const trimmed = (rawBaseUrl || DEFAULT_TTS_BASE_URL).trim();
-  if (!trimmed) return true;
+/** True when the effective base URL targets api.openai.com. */
+export function isOpenAiTtsBaseUrl(rawBaseUrl?: string, model?: string): boolean {
+  const effective = resolveEffectiveTtsBaseUrl(rawBaseUrl, model);
   try {
-    return new URL(trimmed).hostname.toLowerCase() === "api.openai.com";
+    return new URL(effective).hostname.toLowerCase() === "api.openai.com";
   } catch {
     return false;
   }
 }
 
-/** Resolve the bearer key without forwarding OPENAI_API_KEY to unrelated custom TTS hosts. */
-export function resolveTtsApiKey(opts: { baseUrl?: string; voiceTtsApiKey?: string; openaiApiKey?: string }): string {
+/** Resolve the TTS API key with strict provider isolation: VOICE_TTS_API_KEY > provider-matching key only. */
+export function resolveTtsApiKey(opts: {
+  baseUrl?: string;
+  model?: string;
+  voiceTtsApiKey?: string;
+  geminiApiKey?: string;
+  openaiApiKey?: string;
+}): string {
   const explicit = (opts.voiceTtsApiKey || "").trim();
   if (explicit) return explicit;
-  if (isOpenAiTtsBaseUrl(opts.baseUrl)) return (opts.openaiApiKey || "").trim();
+  if (isGeminiTtsBaseUrl(opts.baseUrl, opts.model)) return (opts.geminiApiKey || "").trim();
+  if (isOpenAiTtsBaseUrl(opts.baseUrl, opts.model)) return (opts.openaiApiKey || "").trim();
   return "";
 }
 
@@ -314,7 +450,7 @@ export const TONE_PRESET_TTS_INSTRUCTIONS: Record<VoiceTonePreset, string> = {
   detailed: "Speak clearly and steadily with deliberate pacing for technical details.",
 };
 
-/** Compose server-side delivery instructions for OpenAI gpt-4o-mini-tts from agent meta + tone preset + pacing + note. */
+/** Compose server-side delivery instructions for Gemini TTS or OpenAI gpt-4o-mini-tts from agent meta + tone preset + pacing + note. */
 export function buildTtsInstructions(opts: {
   agentVoiceInstructions?: string | null;
   tonePreset?: VoiceTonePreset;
@@ -344,10 +480,11 @@ export function buildTtsInstructions(opts: {
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
-/** True when the resolved TTS model supports OpenAI `instructions` (gpt-4o-mini-tts family). */
-export function ttsModelSupportsInstructions(model?: string): boolean {
-  const resolved = (model || "").trim().toLowerCase() || DEFAULT_TTS_MODEL;
-  return resolved.startsWith("gpt-4o-mini-tts");
+/** True when the resolved TTS model supports delivery instructions (Gemini TTS models or explicit gpt-4o-mini-tts). */
+export function ttsModelSupportsInstructions(model?: string, opts?: { isGemini?: boolean }): boolean {
+  const trimmed = (model || "").trim().toLowerCase();
+  if (!trimmed) return opts?.isGemini ?? true;
+  return trimmed.startsWith("gpt-4o-mini-tts") || (trimmed.startsWith("gemini-") && trimmed.includes("-tts"));
 }
 
 /** Resolve final voice name strictly server-side: allowlisted voiceOverride > env agent map > agent meta > defaultVoice > fallbackDefault. */
@@ -359,7 +496,7 @@ export function resolveVoiceName(opts: {
   agentVoicesMap?: Record<string, string>;
   readAgentVoice?: (agentId: string) => string | null;
 }): string {
-  const override = normalizeVoiceOverride(opts.voiceOverride);
+  const override = normalizeTtsVoiceOverride(opts.voiceOverride);
   if (override) return override;
   if (opts.agentId?.trim()) {
     const key = opts.agentId.trim().toLowerCase();
@@ -373,7 +510,167 @@ export function resolveVoiceName(opts: {
   return opts.fallbackDefault !== undefined ? opts.fallbackDefault : DEFAULT_TTS_VOICE;
 }
 
-/** Build the JSON body for either xAI `/v1/tts` or OpenAI-compatible `/v1/audio/speech`. */
+/** Wrap raw 16-bit little-endian linear PCM bytes in a standard 44-byte RIFF/WAV header. */
+export function wrapPcm16AsWav(
+  pcmBytes: Uint8Array,
+  sampleRate = DEFAULT_GEMINI_PCM_SAMPLE_RATE,
+  channels = 1,
+): Uint8Array {
+  const safeRate = Number.isFinite(sampleRate) && sampleRate >= 8_000 && sampleRate <= 192_000
+    ? Math.round(sampleRate)
+    : DEFAULT_GEMINI_PCM_SAMPLE_RATE;
+  const safeChannels = Number.isFinite(channels) && channels >= 1 && channels <= 2
+    ? Math.round(channels)
+    : 1;
+  const bitsPerSample = 16;
+  const blockAlign = safeChannels * (bitsPerSample / 8);
+  const byteRate = safeRate * blockAlign;
+  const dataSize = pcmBytes.byteLength;
+
+  const wav = new Uint8Array(44 + dataSize);
+  const view = new DataView(wav.buffer);
+  wav.set([0x52, 0x49, 0x46, 0x46], 0); // "RIFF"
+  view.setUint32(4, 36 + dataSize, true);
+  wav.set([0x57, 0x41, 0x56, 0x45], 8); // "WAVE"
+  wav.set([0x66, 0x6d, 0x74, 0x20], 12); // "fmt "
+  view.setUint32(16, 16, true); // PCM fmt chunk size
+  view.setUint16(20, 1, true); // Linear PCM format
+  view.setUint16(22, safeChannels, true);
+  view.setUint32(24, safeRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  wav.set([0x64, 0x61, 0x74, 0x61], 36); // "data"
+  view.setUint32(40, dataSize, true);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
+/** Read an upstream response body as UTF-8 while enforcing a byte cap before JSON.parse. */
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get("content-length") || 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new VoiceTtsError(
+      "Voice synthesis service returned an oversized audio response.",
+      502,
+      `content-length ${declared} exceeds ${maxBytes} bytes`,
+    );
+  }
+  if (!response.body) {
+    const text = await response.text();
+    const byteLen = Buffer.byteLength(text, "utf8");
+    if (byteLen > maxBytes) {
+      throw new VoiceTtsError(
+        "Voice synthesis service returned an oversized audio response.",
+        502,
+        `response body ${byteLen} exceeds ${maxBytes} bytes`,
+      );
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new VoiceTtsError(
+          "Voice synthesis service returned an oversized audio response.",
+          502,
+          `streamed response exceeded ${maxBytes} bytes`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
+}
+
+/** Decode base64 audio from a Gemini :generateContent response, wrapping raw L16/PCM payloads as WAV. */
+export function decodeGeminiTtsResponse(payload: unknown): { bytes: Uint8Array; contentType: string } {
+  const root = payload as {
+    promptFeedback?: { blockReason?: unknown; blockReasonMessage?: unknown };
+    candidates?: Array<{
+      finishReason?: unknown;
+      finishMessage?: unknown;
+      content?: { parts?: Array<{ inlineData?: { data?: unknown; mimeType?: unknown } }> };
+    }>;
+  } | null;
+  const candidate = Array.isArray(root?.candidates) ? root.candidates[0] : undefined;
+  const parts = candidate?.content?.parts;
+  let inlineData: { data?: unknown; mimeType?: unknown } | undefined;
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (part?.inlineData && typeof part.inlineData.data === "string" && part.inlineData.data.trim()) {
+        inlineData = part.inlineData;
+        break;
+      }
+    }
+  }
+
+  const reasonParts: string[] = [];
+  if (typeof root?.promptFeedback?.blockReason === "string" && root.promptFeedback.blockReason.trim()) {
+    reasonParts.push(`blockReason=${root.promptFeedback.blockReason.trim()}`);
+  }
+  if (typeof root?.promptFeedback?.blockReasonMessage === "string" && root.promptFeedback.blockReasonMessage.trim()) {
+    reasonParts.push(`blockMessage=${root.promptFeedback.blockReasonMessage.trim().slice(0, 200)}`);
+  }
+  if (typeof candidate?.finishReason === "string" && candidate.finishReason.trim()) {
+    reasonParts.push(`finishReason=${candidate.finishReason.trim()}`);
+  }
+  if (typeof candidate?.finishMessage === "string" && candidate.finishMessage.trim()) {
+    reasonParts.push(`finishMessage=${candidate.finishMessage.trim().slice(0, 200)}`);
+  }
+  const detail = reasonParts.length > 0 ? reasonParts.join(" ") : undefined;
+
+  if (!inlineData || typeof inlineData.data !== "string") {
+    throw new VoiceTtsError("Voice synthesis service returned an empty audio response.", 502, detail);
+  }
+
+  const rawBytes = new Uint8Array(Buffer.from(inlineData.data, "base64"));
+  if (rawBytes.byteLength === 0) {
+    throw new VoiceTtsError("Voice synthesis service returned an empty audio response.", 502, detail);
+  }
+
+  const rawMime = typeof inlineData.mimeType === "string" ? inlineData.mimeType.trim() : "";
+  const baseMime = rawMime.split(";")[0].trim().toLowerCase();
+  if (baseMime === "audio/l16" || baseMime === "audio/pcm") {
+    const rateMatch = rawMime.match(/(?:^|;)\s*rate=(\d+)/i);
+    const channelsMatch = rawMime.match(/(?:^|;)\s*channels=(\d+)/i);
+    const rate = rateMatch ? Number(rateMatch[1]) : DEFAULT_GEMINI_PCM_SAMPLE_RATE;
+    const channels = channelsMatch ? Number(channelsMatch[1]) : 1;
+    return { bytes: wrapPcm16AsWav(rawBytes, rate, channels), contentType: "audio/wav" };
+  }
+
+  const contentType = baseMime.startsWith("audio/") ? baseMime : "audio/wav";
+  return { bytes: rawBytes, contentType };
+}
+
+function bytesToReadableStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
+/** Build the JSON body for Gemini :generateContent, xAI /v1/tts, or OpenAI-compatible /v1/audio/speech. */
 export function buildTtsRequestBody(opts: {
   url: string;
   text: string;
@@ -383,8 +680,31 @@ export function buildTtsRequestBody(opts: {
   language?: string;
   instructions?: string;
 }): Record<string, unknown> {
+  const provider = resolveTtsProvider(opts.url);
+  if (provider === "gemini") {
+    const model = (opts.model || "").trim() || DEFAULT_TTS_MODEL;
+    const voiceName = normalizeGeminiTtsVoice(opts.voice) ?? DEFAULT_TTS_VOICE;
+    const cleanInstructions = (opts.instructions || "").trim();
+    const part: Record<string, unknown> = { text: opts.text };
+    // Gemini TTS rejects systemInstruction (HTTP 400); pass tone/pacing via part.speechMetadata.style so instructions are never spoken aloud.
+    if (cleanInstructions && ttsModelSupportsInstructions(model, { isGemini: true })) {
+      part.speechMetadata = { style: cleanInstructions };
+    }
+    return {
+      contents: [{ role: "user", parts: [part] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    };
+  }
+
   const responseFormat = (opts.responseFormat || "").trim().toLowerCase() || DEFAULT_TTS_FORMAT;
-  if (isXaiTtsEndpoint(opts.url)) {
+  if (provider === "xai") {
     const body: Record<string, unknown> = {
       text: opts.text,
       language: (opts.language || "").trim() || DEFAULT_TTS_LANGUAGE,
@@ -395,15 +715,16 @@ export function buildTtsRequestBody(opts: {
     return body;
   }
 
-  const model = (opts.model || "").trim() || DEFAULT_TTS_MODEL;
+  // OpenAI-compatible hosts keep OpenAI defaults (never Gemini model/voice or unsolicited instructions).
+  const explicitModel = (opts.model || "").trim();
   const body: Record<string, unknown> = {
-    model,
+    model: explicitModel || OPENAI_DEFAULT_TTS_MODEL,
     input: opts.text,
-    voice: (opts.voice || "").trim() || DEFAULT_TTS_VOICE,
+    voice: (opts.voice || "").trim() || OPENAI_DEFAULT_TTS_VOICE,
     response_format: responseFormat,
   };
   const cleanInstructions = (opts.instructions || "").trim();
-  if (cleanInstructions && ttsModelSupportsInstructions(model)) {
+  if (cleanInstructions && ttsModelSupportsInstructions(explicitModel, { isGemini: false })) {
     body.instructions = cleanInstructions;
   }
   return body;
@@ -419,6 +740,7 @@ export type SynthesizeSpeechOptions = {
   instructions?: string;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  maxGeminiResponseBytes?: number;
 };
 
 export type SynthesizedAudio = {
@@ -426,11 +748,19 @@ export type SynthesizedAudio = {
   contentType: string;
 };
 
-/** Call the OpenAI-compatible or xAI TTS endpoint and return the streaming audio body. */
+/** Call the Gemini TTS, xAI /v1/tts, or OpenAI-compatible /v1/audio/speech endpoint and return the audio stream. */
 export async function synthesizeSpeech(text: string, opts: SynthesizeSpeechOptions): Promise<SynthesizedAudio> {
-  const url = buildTtsSpeechUrl(opts.baseUrl);
+  const url = buildTtsSpeechUrl(opts.baseUrl, opts.model);
+  const provider = resolveTtsProvider(url);
+  const isGemini = provider === "gemini";
   const apiKey = (opts.apiKey || "").trim();
-  if (isOpenAiTtsBaseUrl(opts.baseUrl) && !apiKey) {
+  if (isGeminiTtsBaseUrl(opts.baseUrl, opts.model) && !apiKey) {
+    throw new VoiceTtsError(
+      "Voice synthesis is not configured on this server (VOICE_TTS_API_KEY or GEMINI_API_KEY is missing).",
+      503,
+    );
+  }
+  if (isOpenAiTtsBaseUrl(opts.baseUrl, opts.model) && !apiKey) {
     throw new VoiceTtsError(
       "Voice synthesis is not configured on this server (VOICE_TTS_API_KEY or OPENAI_API_KEY is missing).",
       503,
@@ -449,7 +779,10 @@ export async function synthesizeSpeech(text: string, opts: SynthesizeSpeechOptio
   });
 
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (apiKey) {
+    if (isGemini) headers["x-goog-api-key"] = apiKey;
+    else headers.Authorization = `Bearer ${apiKey}`;
+  }
 
   const timeout = AbortSignal.timeout(VOICE_TTS_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
@@ -477,6 +810,24 @@ export async function synthesizeSpeech(text: string, opts: SynthesizeSpeechOptio
     const body = await res.text().catch(() => "");
     throw new VoiceTtsError(`Voice synthesis failed (HTTP ${res.status}).`, 502, body.slice(0, 500));
   }
+
+  if (isGemini) {
+    const maxBytes = opts.maxGeminiResponseBytes ?? GEMINI_TTS_MAX_RESPONSE_BYTES;
+    const rawJsonText = await readBoundedResponseText(res, maxBytes);
+    let json: unknown;
+    try {
+      json = JSON.parse(rawJsonText);
+    } catch (err) {
+      throw new VoiceTtsError(
+        "Voice synthesis service returned an invalid audio response.",
+        502,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    const { bytes, contentType } = decodeGeminiTtsResponse(json);
+    return { stream: bytesToReadableStream(bytes), contentType };
+  }
+
   if (!res.body) {
     throw new VoiceTtsError("Voice synthesis service returned an empty audio response.", 502);
   }
@@ -495,6 +846,7 @@ export type VoiceSpeakRouteDeps = {
   config: {
     baseUrl?: string;
     voiceTtsApiKey?: string;
+    geminiApiKey?: string;
     openaiApiKey?: string;
     model?: string;
     defaultVoice?: string;
@@ -506,6 +858,7 @@ export type VoiceSpeakRouteDeps = {
   readAgentVoiceMeta?: (agentId: string) => AgentVoiceMeta;
   fetchImpl?: typeof fetch;
   logError?: (...args: unknown[]) => void;
+  logWarn?: (...args: unknown[]) => void;
 };
 
 /** Full POST /api/voice/speak handler with injectable deps for route-level testing. */
@@ -539,31 +892,55 @@ export async function handleVoiceSpeakPost(request: Request, deps: VoiceSpeakRou
 
   let targetUrl: string;
   try {
-    targetUrl = buildTtsSpeechUrl(deps.config.baseUrl);
+    targetUrl = buildTtsSpeechUrl(deps.config.baseUrl, deps.config.model);
   } catch (err) {
     if (err instanceof VoiceTtsError) return Response.json({ error: err.message }, { status: err.status });
     return Response.json({ error: "Voice synthesis endpoint URL is invalid." }, { status: 503 });
   }
 
-  const isXai = isXaiTtsEndpoint(targetUrl);
-  const allowClientVoiceOverride =
-    isOpenAiTtsBaseUrl(deps.config.baseUrl) && ttsModelSupportsInstructions(deps.config.model);
+  const provider = resolveTtsProvider(targetUrl);
+  const isXai = provider === "xai";
+  const isGemini = provider === "gemini";
+  const isOpenAi = isOpenAiTtsBaseUrl(deps.config.baseUrl, deps.config.model);
+  const supportsInstructions = !isXai && ttsModelSupportsInstructions(deps.config.model, { isGemini });
+  const allowClientVoiceOverride = (isGemini || isOpenAi) && supportsInstructions;
   const agentMeta = input.agentId && deps.readAgentVoiceMeta
     ? deps.readAgentVoiceMeta(input.agentId)
     : null;
 
-  const voice = resolveVoiceName({
+  // Scope client voiceOverride strictly to the active provider so Live/Dictate voices never collide.
+  const effectiveClientOverride = allowClientVoiceOverride
+    ? (isGemini ? normalizeGeminiVoiceOverride(input.voiceOverride) : normalizeVoiceOverride(input.voiceOverride)) ?? undefined
+    : undefined;
+
+  const rawVoice = resolveVoiceName({
     agentId: input.agentId,
-    // Only apply OpenAI gpt-4o-mini-tts voiceOverride on default OpenAI endpoint (never custom hosts, xAI, or tts-1).
-    voiceOverride: allowClientVoiceOverride ? input.voiceOverride : undefined,
+    voiceOverride: effectiveClientOverride,
     defaultVoice: deps.config.defaultVoice,
-    // Omit voice_id on xAI /v1/tts when unset rather than sending OpenAI's "alloy".
-    fallbackDefault: isXai ? "" : DEFAULT_TTS_VOICE,
+    // Provider-scoped fallback defaults: omit on xAI, Aoede on Gemini, alloy on OpenAI-compatible hosts.
+    fallbackDefault: provider === "xai" ? "" : provider === "gemini" ? DEFAULT_TTS_VOICE : OPENAI_DEFAULT_TTS_VOICE,
     agentVoicesMap: parseAgentVoiceMap(deps.config.agentVoicesRaw),
     readAgentVoice: (id) => (agentMeta?.voice ?? deps.readAgentVoice?.(id) ?? null),
   });
 
-  const instructions = !isXai
+  let voice = rawVoice;
+  if (isGemini) {
+    const validGemini = normalizeGeminiTtsVoice(rawVoice);
+    if (validGemini) {
+      voice = validGemini;
+    } else {
+      const fallback = normalizeGeminiTtsVoice(deps.config.defaultVoice) ?? DEFAULT_TTS_VOICE;
+      const warnKey = rawVoice.trim().toLowerCase();
+      if (!warnedInvalidGeminiVoices.has(warnKey)) {
+        warnedInvalidGeminiVoices.add(warnKey);
+        const warn = deps.logWarn ?? console.warn;
+        warn(`[voice/speak] Voice "${rawVoice}" is not a supported Gemini TTS voice; falling back to "${fallback}".`);
+      }
+      voice = fallback;
+    }
+  }
+
+  const instructions = supportsInstructions
     ? buildTtsInstructions({
         agentVoiceInstructions: agentMeta?.voiceInstructions,
         tonePreset: input.tonePreset,
@@ -574,7 +951,9 @@ export async function handleVoiceSpeakPost(request: Request, deps: VoiceSpeakRou
 
   const apiKey = resolveTtsApiKey({
     baseUrl: deps.config.baseUrl,
+    model: deps.config.model,
     voiceTtsApiKey: deps.config.voiceTtsApiKey,
+    geminiApiKey: deps.config.geminiApiKey,
     openaiApiKey: deps.config.openaiApiKey,
   });
 

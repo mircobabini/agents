@@ -40,6 +40,25 @@ function audioStreamResponse(bytes = new Uint8Array([0x49, 0x44, 0x33, 0x04]), c
   return new Response(stream, { status: 200, headers: { "Content-Type": contentType } });
 }
 
+function geminiAudioResponse(bytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00]), mimeType = "audio/wav"): Response {
+  return Response.json({
+    candidates: [
+      {
+        content: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: Buffer.from(bytes).toString("base64"),
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+}
+
 // ─── Feature flag & /api/transcribe gating ───
 
 test("chat.voice is declared as a beta opt-in feature and gates /api/transcribe alongside chat.dictation", () => {
@@ -125,10 +144,41 @@ test("composerActionMode plays pure double duty: voice in primary slot when empt
   assert.equal(dictation.composerActionMode({ ...base, dictating: true }).recording, true);
 });
 
-// ─── /api/voice/speak URL building, xAI adapter, voice resolution & API key handling ───
+// ─── /api/voice/speak URL building, Gemini default, xAI adapter, voice resolution & API key handling ───
 
-test("buildTtsSpeechUrl supports OpenAI default, /v1 bases, Modal hosts, and xAI /v1/tts paths", () => {
-  assert.equal(voiceTts.buildTtsSpeechUrl(""), "https://api.openai.com/v1/audio/speech");
+test("buildTtsSpeechUrl supports Gemini default, custom Gemini models/paths, OpenAI, Modal hosts, and xAI /v1/tts paths", () => {
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl(""),
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+  );
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl("", "gemini-2.5-flash-preview-tts"),
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+  );
+  // Explicit non-Gemini VOICE_TTS_MODEL with unset VOICE_TTS_BASE_URL stays on api.openai.com (never routes to Google)
+  assert.equal(voiceTts.buildTtsSpeechUrl("", "tts-1"), "https://api.openai.com/v1/audio/speech");
+  assert.equal(voiceTts.buildTtsSpeechUrl("", "gpt-4o-mini-tts"), "https://api.openai.com/v1/audio/speech");
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl("https://generativelanguage.googleapis.com/"),
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+  );
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash-preview-tts"),
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+  );
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"),
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+  );
+  assert.equal(
+    voiceTts.buildTtsSpeechUrl("https://proxy.example.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent"),
+    "https://proxy.example.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+  );
+  assert.equal(voiceTts.isGeminiTtsModel("gemini-3.8-flash-lite-tts"), true);
+  assert.equal(voiceTts.isGeminiTtsModel("gpt-4o-mini-tts"), false);
+  assert.equal(voiceTts.isGeminiTtsEndpoint("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent"), true);
+  assert.equal(voiceTts.isGeminiTtsEndpoint("https://api.openai.com/v1/audio/speech"), false);
+
   assert.equal(voiceTts.buildTtsSpeechUrl("https://api.openai.com/"), "https://api.openai.com/v1/audio/speech");
   assert.equal(voiceTts.buildTtsSpeechUrl("https://api.openai.com/v1"), "https://api.openai.com/v1/audio/speech");
   assert.equal(voiceTts.buildTtsSpeechUrl("https://acme-tts.modal.run"), "https://acme-tts.modal.run/v1/audio/speech");
@@ -141,7 +191,63 @@ test("buildTtsSpeechUrl supports OpenAI default, /v1 bases, Modal hosts, and xAI
   assert.throws(() => voiceTts.buildTtsSpeechUrl("ftp://bad.example.com"), (err: unknown) => err instanceof voiceTts.VoiceTtsError && err.status === 503);
 });
 
-test("buildTtsRequestBody formats xAI /v1/tts payload separately from OpenAI /v1/audio/speech", () => {
+test("buildTtsRequestBody formats Gemini :generateContent, xAI /v1/tts, and OpenAI /v1/audio/speech payloads cleanly", () => {
+  // Gemini :generateContent without instructions
+  assert.deepEqual(
+    voiceTts.buildTtsRequestBody({
+      url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+      text: "Hello from Gemini",
+      voice: "Puck",
+    }),
+    {
+      contents: [{ role: "user", parts: [{ text: "Hello from Gemini" }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } },
+      },
+    },
+  );
+
+  // Gemini :generateContent with delivery instructions uses speechMetadata.style (never systemInstruction)
+  const geminiWithStyle = voiceTts.buildTtsRequestBody({
+    url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+    text: "All tests pass.",
+    model: "gemini-3.8-flash-lite-tts",
+    voice: "zephyr",
+    instructions: "Speak briskly and concisely.",
+  });
+  assert.equal("systemInstruction" in geminiWithStyle, false);
+  assert.deepEqual(geminiWithStyle, {
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: "All tests pass.", speechMetadata: { style: "Speak briskly and concisely." } }],
+      },
+    ],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Zephyr" } } },
+    },
+  });
+
+  // Custom OpenAI-compatible host with unset model/voice keeps OpenAI defaults (never Gemini model/voice or unsolicited instructions)
+  const localCompat = voiceTts.buildTtsRequestBody({
+    url: "http://localhost:8880/v1/audio/speech",
+    text: "Hello local Kokoro",
+    instructions: "Should not be forwarded when model is unset",
+  });
+  assert.deepEqual(localCompat, {
+    model: "gpt-4o-mini-tts",
+    input: "Hello local Kokoro",
+    voice: "alloy",
+    response_format: "mp3",
+  });
+  assert.equal("instructions" in localCompat, false);
+  assert.equal(voiceTts.ttsModelSupportsInstructions(undefined, { isGemini: false }), false);
+  assert.equal(voiceTts.ttsModelSupportsInstructions(undefined, { isGemini: true }), true);
+  assert.equal(voiceTts.ttsModelSupportsInstructions("gpt-4o-mini-tts", { isGemini: false }), true);
+  assert.equal(voiceTts.ttsModelSupportsInstructions("tts-1", { isGemini: false }), false);
+
   // OpenAI /v1/audio/speech
   assert.deepEqual(
     voiceTts.buildTtsRequestBody({
@@ -190,23 +296,100 @@ test("buildTtsRequestBody formats xAI /v1/tts payload separately from OpenAI /v1
   );
 });
 
-test("resolveTtsApiKey falls back to OPENAI_API_KEY only for OpenAI host and never leaks it to custom endpoints", () => {
+test("resolveTtsApiKey enforces strict provider isolation: VOICE_TTS_API_KEY > matching provider key only", () => {
+  // Default (Gemini) falls back to GEMINI_API_KEY, never OPENAI_API_KEY
   assert.equal(
-    voiceTts.resolveTtsApiKey({ baseUrl: "", voiceTtsApiKey: "", openaiApiKey: "sk-openai" }),
-    "sk-openai",
+    voiceTts.resolveTtsApiKey({ baseUrl: "", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "gm-key",
   );
   assert.equal(
-    voiceTts.resolveTtsApiKey({ baseUrl: "https://api.openai.com", voiceTtsApiKey: "sk-tts", openaiApiKey: "sk-openai" }),
-    "sk-tts",
-  );
-  assert.equal(
-    voiceTts.resolveTtsApiKey({ baseUrl: "https://acme-tts.modal.run", voiceTtsApiKey: "", openaiApiKey: "sk-openai" }),
+    voiceTts.resolveTtsApiKey({ baseUrl: "", voiceTtsApiKey: "", geminiApiKey: "", openaiApiKey: "sk-openai" }),
     "",
   );
   assert.equal(
-    voiceTts.resolveTtsApiKey({ baseUrl: "https://acme-tts.modal.run", voiceTtsApiKey: "modal-secret", openaiApiKey: "sk-openai" }),
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://generativelanguage.googleapis.com", voiceTtsApiKey: "explicit-tts", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "explicit-tts",
+  );
+  // Explicit non-Gemini model with unset baseUrl routes to OpenAI and uses OPENAI_API_KEY (never GEMINI_API_KEY)
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "", model: "tts-1", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "sk-openai",
+  );
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "", model: "gpt-4o-mini-tts", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "" }),
+    "",
+  );
+  // Explicit OpenAI host falls back to OPENAI_API_KEY, never GEMINI_API_KEY
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://api.openai.com", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "sk-openai",
+  );
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://api.openai.com", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "" }),
+    "",
+  );
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://api.openai.com", voiceTtsApiKey: "sk-tts", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "sk-tts",
+  );
+  // Custom / xAI hosts never receive either provider fallback key
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://api.x.ai", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "",
+  );
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://acme-tts.modal.run", voiceTtsApiKey: "", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
+    "",
+  );
+  assert.equal(
+    voiceTts.resolveTtsApiKey({ baseUrl: "https://acme-tts.modal.run", voiceTtsApiKey: "modal-secret", geminiApiKey: "gm-key", openaiApiKey: "sk-openai" }),
     "modal-secret",
   );
+});
+
+test("decodeGeminiTtsResponse returns audio/wav directly and wraps raw audio/L16 PCM with a valid 44-byte WAV header", () => {
+  const wavPayload = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+  const direct = voiceTts.decodeGeminiTtsResponse({
+    candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/wav", data: Buffer.from(wavPayload).toString("base64") } }] } }],
+  });
+  assert.equal(direct.contentType, "audio/wav");
+  assert.deepEqual(direct.bytes, wavPayload);
+
+  const mp3Payload = new Uint8Array([0x49, 0x44, 0x33, 0x04]);
+  const mp3 = voiceTts.decodeGeminiTtsResponse({
+    candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/mpeg", data: Buffer.from(mp3Payload).toString("base64") } }] } }],
+  });
+  assert.equal(mp3.contentType, "audio/mpeg");
+  assert.deepEqual(mp3.bytes, mp3Payload);
+
+  const pcmSamples = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  const wrapped = voiceTts.decodeGeminiTtsResponse({
+    candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: Buffer.from(pcmSamples).toString("base64") } }] } }],
+  });
+  assert.equal(wrapped.contentType, "audio/wav");
+  assert.equal(wrapped.bytes.byteLength, 44 + pcmSamples.byteLength);
+  const view = new DataView(wrapped.bytes.buffer, wrapped.bytes.byteOffset, wrapped.bytes.byteLength);
+  assert.equal(Buffer.from(wrapped.bytes.slice(0, 4)).toString("ascii"), "RIFF");
+  assert.equal(view.getUint32(4, true), 36 + pcmSamples.byteLength);
+  assert.equal(Buffer.from(wrapped.bytes.slice(8, 12)).toString("ascii"), "WAVE");
+  assert.equal(Buffer.from(wrapped.bytes.slice(12, 16)).toString("ascii"), "fmt ");
+  assert.equal(view.getUint32(16, true), 16);
+  assert.equal(view.getUint16(20, true), 1); // PCM
+  assert.equal(view.getUint16(22, true), 1); // mono
+  assert.equal(view.getUint32(24, true), 24000); // sample rate
+  assert.equal(view.getUint32(28, true), 48000); // byte rate
+  assert.equal(view.getUint16(32, true), 2); // block align
+  assert.equal(view.getUint16(34, true), 16); // bits per sample
+  assert.equal(Buffer.from(wrapped.bytes.slice(36, 40)).toString("ascii"), "data");
+  assert.equal(view.getUint32(40, true), pcmSamples.byteLength);
+  assert.deepEqual(wrapped.bytes.slice(44), pcmSamples);
+
+  // audio/pcm without explicit rate defaults to 24000 Hz mono 16-bit
+  const wrappedDefaultRate = voiceTts.decodeGeminiTtsResponse({
+    candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/pcm", data: Buffer.from(pcmSamples).toString("base64") } }] } }],
+  });
+  assert.equal(wrappedDefaultRate.contentType, "audio/wav");
+  assert.equal(new DataView(wrappedDefaultRate.bytes.buffer).getUint32(24, true), 24000);
 });
 
 test("per-agent voice resolution is strictly server-side: VOICE_TTS_AGENT_VOICES > agent meta.json/identity.md > default", () => {
@@ -236,12 +419,12 @@ test("per-agent voice resolution is strictly server-side: VOICE_TTS_AGENT_VOICES
       voiceTts.resolveVoiceName({ agentId: "helper", defaultVoice: "alloy", agentVoicesMap: map, readAgentVoice: readMeta }),
       "shimmer",
     );
-    // Fallback to configured default or alloy.
+    // Fallback to configured default or Aoede.
     assert.equal(
       voiceTts.resolveVoiceName({ agentId: "unknown", defaultVoice: "fable", agentVoicesMap: map, readAgentVoice: readMeta }),
       "fable",
     );
-    assert.equal(voiceTts.resolveVoiceName({}), "alloy");
+    assert.equal(voiceTts.resolveVoiceName({}), "Aoede");
     // Empty fallbackDefault lets xAI omit voice_id when unconfigured.
     assert.equal(voiceTts.resolveVoiceName({ fallbackDefault: "" }), "");
   } finally {
@@ -262,9 +445,10 @@ test("POST /api/voice/speak enforces feature flag (404), auth (401), body size c
   const baseDeps: VoiceTtsModule.VoiceSpeakRouteDeps = {
     isVoiceEnabled: () => true,
     getSession: async () => ({ userId: 1, email: "user@example.com", role: "member" }),
-    config: { openaiApiKey: "sk-test" },
-    fetchImpl: fakeFetch(() => audioStreamResponse()),
+    config: { geminiApiKey: "gm-test" },
+    fetchImpl: fakeFetch(() => geminiAudioResponse()),
     logError: () => {},
+    logWarn: () => {},
   };
 
   // Feature off -> 404
@@ -389,27 +573,37 @@ test("POST /api/voice/speak returns clean 503/502 JSON without leaking upstream 
   const logged: unknown[][] = [];
   const logError = (...args: unknown[]) => { logged.push(args); };
 
-  // Missing API key on default OpenAI endpoint -> 503
+  // Missing API key on default Gemini endpoint (even when OPENAI_API_KEY is set) -> 503
   const r503 = await voiceTts.handleVoiceSpeakPost(mkReq(), {
     isVoiceEnabled: () => true,
     getSession: async () => ({ userId: 1 }),
-    config: { baseUrl: "", voiceTtsApiKey: "", openaiApiKey: "" },
-    fetchImpl: fakeFetch(() => audioStreamResponse()),
+    config: { baseUrl: "", voiceTtsApiKey: "", geminiApiKey: "", openaiApiKey: "sk-openai-ignored" },
+    fetchImpl: fakeFetch(() => geminiAudioResponse()),
     logError,
   });
   assert.equal(r503.status, 503);
+
+  // Missing API key on explicit OpenAI endpoint (even when GEMINI_API_KEY is set) -> 503
+  const r503OpenAi = await voiceTts.handleVoiceSpeakPost(mkReq(), {
+    isVoiceEnabled: () => true,
+    getSession: async () => ({ userId: 1 }),
+    config: { baseUrl: "https://api.openai.com", voiceTtsApiKey: "", geminiApiKey: "gm-ignored", openaiApiKey: "" },
+    fetchImpl: fakeFetch(() => audioStreamResponse()),
+    logError,
+  });
+  assert.equal(r503OpenAi.status, 503);
 
   // Upstream HTTP 401 -> 502, upstream secret body stays out of JSON response (logged server-side only)
   const r502 = await voiceTts.handleVoiceSpeakPost(mkReq(), {
     isVoiceEnabled: () => true,
     getSession: async () => ({ userId: 1 }),
-    config: { openaiApiKey: "sk-super-secret" },
-    fetchImpl: fakeFetch(() => new Response('{"error":"bad key sk-super-secret"}', { status: 401 })),
+    config: { geminiApiKey: "gm-super-secret" },
+    fetchImpl: fakeFetch(() => new Response('{"error":"bad key gm-super-secret"}', { status: 401 })),
     logError,
   });
   assert.equal(r502.status, 502);
   const body = (await r502.json()) as { error: string };
-  assert.doesNotMatch(body.error, /sk-super-secret/);
+  assert.doesNotMatch(body.error, /gm-super-secret/);
   assert.doesNotMatch(body.error, /bad key/);
   assert.ok(logged.some((entry) => entry.some((v) => typeof v === "string" && v.includes("bad key"))));
 
@@ -417,7 +611,7 @@ test("POST /api/voice/speak returns clean 503/502 JSON without leaking upstream 
   const rNet = await voiceTts.handleVoiceSpeakPost(mkReq(), {
     isVoiceEnabled: () => true,
     getSession: async () => ({ userId: 1 }),
-    config: { openaiApiKey: "sk-test" },
+    config: { geminiApiKey: "gm-test" },
     fetchImpl: (async () => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch,
     logError,
   });
@@ -435,14 +629,271 @@ test("POST /api/voice/speak returns clean 503/502 JSON without leaking upstream 
   const rAbort = await voiceTts.handleVoiceSpeakPost(abortedReq, {
     isVoiceEnabled: () => true,
     getSession: async () => ({ userId: 1 }),
-    config: { openaiApiKey: "sk-test" },
+    config: { geminiApiKey: "gm-test" },
     fetchImpl: (async (_u: string | URL | Request, init?: RequestInit) => {
       if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      return audioStreamResponse();
+      return geminiAudioResponse();
     }) as typeof fetch,
     logError,
   });
   assert.equal(rAbort.status, 499);
+});
+
+test("POST /api/voice/speak defaults to Gemini 3.8 Flash-Lite TTS with x-goog-api-key, PCM-to-WAV wrapping, delivery instructions, and legacy voice fallback", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voice-gemini-route-"));
+  try {
+    mkdirSync(join(dir, "context", "agents", "botley"), { recursive: true });
+    writeFileSync(
+      join(dir, "context", "agents", "botley", "meta.json"),
+      JSON.stringify({ voice: "ash", voiceInstructions: "Dry, crisp cadence." }),
+    );
+
+    // 1. Default Gemini call with audio/wav + voiceOverride + delivery instructions
+    const capturedDefault: Captured[] = [];
+    const wavBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]);
+    const resDefault = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "Build is green.",
+          agentId: "botley",
+          voiceOverride: "Puck",
+          tonePreset: "concise",
+          speechRate: 1.15,
+          customStyleNote: "bottom line first",
+        }),
+      }),
+      {
+        isVoiceEnabled: () => true,
+        getSession: async () => ({ userId: 1 }),
+        config: { geminiApiKey: "gm-test-key", openaiApiKey: "sk-must-not-be-used" },
+        readAgentVoiceMeta: (id) => voiceTts.readAgentVoiceMeta(id, dir),
+        fetchImpl: fakeFetch(() => geminiAudioResponse(wavBytes, "audio/wav"), capturedDefault),
+        logError: () => {},
+        logWarn: () => {},
+      },
+    );
+
+    assert.equal(resDefault.status, 200);
+    assert.equal(resDefault.headers.get("content-type"), "audio/wav");
+    assert.equal(resDefault.headers.get("cache-control"), "no-store");
+    assert.equal(resDefault.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(new Uint8Array(await resDefault.arrayBuffer()), wavBytes);
+
+    assert.equal(capturedDefault.length, 1);
+    assert.equal(
+      capturedDefault[0].url,
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+    );
+    assert.equal(capturedDefault[0].url.includes("key="), false, "API key must never appear in URL query params");
+    const headers = capturedDefault[0].init.headers as Record<string, string>;
+    assert.equal(headers["x-goog-api-key"], "gm-test-key");
+    assert.equal(headers.Authorization, undefined);
+    const reqJson = JSON.parse(String(capturedDefault[0].init.body)) as {
+      contents: Array<{ role: string; parts: Array<{ text: string; speechMetadata?: { style: string } }> }>;
+      generationConfig: {
+        responseModalities: string[];
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } };
+      };
+    };
+    assert.equal("systemInstruction" in reqJson, false);
+    assert.equal(reqJson.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Puck");
+    assert.equal(reqJson.contents[0].parts[0].text, "Build is green.");
+    assert.match(reqJson.contents[0].parts[0].speechMetadata?.style ?? "", /Dry, crisp cadence/);
+    assert.match(reqJson.contents[0].parts[0].speechMetadata?.style ?? "", /briskly and concisely/);
+    assert.match(reqJson.contents[0].parts[0].speechMetadata?.style ?? "", /brisker pace/);
+    assert.match(reqJson.contents[0].parts[0].speechMetadata?.style ?? "", /bottom line first/);
+
+    // 2. Legacy VOICE_TTS_VOICE=marin + raw audio/L16 PCM response -> gracefully warns ONCE & falls back to Aoede + wraps WAV
+    voiceTts.resetWarnedGeminiVoices();
+    const capturedLegacy: Captured[] = [];
+    const warnings: unknown[][] = [];
+    const rawPcm = new Uint8Array([0x10, 0x20, 0x30, 0x40]);
+    const legacyDeps: VoiceTtsModule.VoiceSpeakRouteDeps = {
+      isVoiceEnabled: () => true,
+      getSession: async () => ({ userId: 1 }),
+      config: { geminiApiKey: "gm-test-key", defaultVoice: "marin" },
+      fetchImpl: fakeFetch(() => geminiAudioResponse(rawPcm, "audio/L16;codec=pcm;rate=24000"), capturedLegacy),
+      logError: () => {},
+      logWarn: (...args) => warnings.push(args),
+    };
+    const resLegacy = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Legacy env check." }),
+      }),
+      legacyDeps,
+    );
+    assert.equal(resLegacy.status, 200);
+    assert.equal(resLegacy.headers.get("content-type"), "audio/wav");
+    const wrappedOut = new Uint8Array(await resLegacy.arrayBuffer());
+    assert.equal(wrappedOut.byteLength, 44 + rawPcm.byteLength);
+    assert.equal(Buffer.from(wrappedOut.slice(0, 4)).toString("ascii"), "RIFF");
+    assert.deepEqual(wrappedOut.slice(44), rawPcm);
+    const legacyBody = JSON.parse(String(capturedLegacy[0].init.body)) as {
+      generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } } };
+    };
+    assert.equal(legacyBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Aoede");
+    assert.equal(warnings.length, 1);
+    assert.match(String(warnings[0][0]), /marin.*Aoede/);
+
+    // Repeat call with the same invalid voice must NOT re-spam the warning log
+    const resLegacyRepeat = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Second chunk." }),
+      }),
+      legacyDeps,
+    );
+    assert.equal(resLegacyRepeat.status, 200);
+    assert.equal(warnings.length, 1, "invalid Gemini voice fallback must warn once per voice");
+
+    // 3. Cross-provider OpenAI voiceOverride ("cedar") from Live mode does NOT clobber server Gemini agent voice
+    const capturedCross: Captured[] = [];
+    const resCross = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Cross mode.", agentId: "botley", voiceOverride: "cedar" }),
+      }),
+      {
+        isVoiceEnabled: () => true,
+        getSession: async () => ({ userId: 1 }),
+        config: { geminiApiKey: "gm-test-key", agentVoicesRaw: '{"botley":"Charon"}' },
+        fetchImpl: fakeFetch(() => geminiAudioResponse(wavBytes, "audio/wav"), capturedCross),
+        logError: () => {},
+        logWarn: () => {},
+      },
+    );
+    assert.equal(resCross.status, 200);
+    const crossBody = JSON.parse(String(capturedCross[0].init.body)) as {
+      generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } } };
+    };
+    assert.equal(crossBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Charon");
+
+    // 4. Custom OpenAI-compatible host (VOICE_TTS_BASE_URL=http://localhost:8880) with unset VOICE_TTS_MODEL
+    //    uses OpenAI-compatible defaults (alloy, no Gemini model name, no unsolicited instructions or client voiceOverride)
+    const capturedLocal: Captured[] = [];
+    const resLocal = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: "Local Kokoro check.",
+          voiceOverride: "Puck",
+          tonePreset: "direct",
+          speechRate: 1.15,
+        }),
+      }),
+      {
+        isVoiceEnabled: () => true,
+        getSession: async () => ({ userId: 1 }),
+        config: { baseUrl: "http://localhost:8880", geminiApiKey: "gm-must-not-leak", openaiApiKey: "sk-must-not-leak" },
+        fetchImpl: fakeFetch(() => audioStreamResponse(new Uint8Array([1, 2, 3]), "audio/mpeg"), capturedLocal),
+        logError: () => {},
+        logWarn: () => {},
+      },
+    );
+    assert.equal(resLocal.status, 200);
+    assert.equal(capturedLocal[0].url, "http://localhost:8880/v1/audio/speech");
+    const localHeaders = capturedLocal[0].init.headers as Record<string, string>;
+    assert.equal(localHeaders.Authorization, undefined);
+    assert.equal(localHeaders["x-goog-api-key"], undefined);
+    const localBody = JSON.parse(String(capturedLocal[0].init.body)) as Record<string, unknown>;
+    assert.deepEqual(localBody, {
+      model: "gpt-4o-mini-tts",
+      input: "Local Kokoro check.",
+      voice: "alloy",
+      response_format: "mp3",
+    });
+    assert.equal("instructions" in localBody, false);
+
+    // 5. Explicit non-Gemini VOICE_TTS_MODEL=tts-1 + VOICE_TTS_API_KEY with unset VOICE_TTS_BASE_URL
+    //    routes to api.openai.com with Bearer auth (never generativelanguage.googleapis.com or x-goog-api-key)
+    const capturedLegacyModel: Captured[] = [];
+    const resLegacyModel = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Legacy tts-1 config.", tonePreset: "direct", voiceOverride: "cedar" }),
+      }),
+      {
+        isVoiceEnabled: () => true,
+        getSession: async () => ({ userId: 1 }),
+        config: { model: "tts-1", voiceTtsApiKey: "sk-test", geminiApiKey: "gm-ignored" },
+        fetchImpl: fakeFetch(() => audioStreamResponse(new Uint8Array([4, 5, 6]), "audio/mpeg"), capturedLegacyModel),
+        logError: () => {},
+        logWarn: () => {},
+      },
+    );
+    assert.equal(resLegacyModel.status, 200);
+    assert.equal(capturedLegacyModel[0].url, "https://api.openai.com/v1/audio/speech");
+    const legacyModelHeaders = capturedLegacyModel[0].init.headers as Record<string, string>;
+    assert.equal(legacyModelHeaders.Authorization, "Bearer sk-test");
+    assert.equal(legacyModelHeaders["x-goog-api-key"], undefined);
+    assert.deepEqual(JSON.parse(String(capturedLegacyModel[0].init.body)), {
+      model: "tts-1",
+      input: "Legacy tts-1 config.",
+      voice: "alloy",
+      response_format: "mp3",
+    });
+
+    // 6. Gemini empty-audio block/finish reasons are logged server-side in detail and never sent to clients
+    const blockLogs: unknown[][] = [];
+    const resBlocked = await voiceTts.handleVoiceSpeakPost(
+      new Request("http://localhost/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Blocked prompt." }),
+      }),
+      {
+        isVoiceEnabled: () => true,
+        getSession: async () => ({ userId: 1 }),
+        config: { geminiApiKey: "gm-test-key" },
+        fetchImpl: fakeFetch(() =>
+          Response.json({
+            promptFeedback: { blockReason: "SAFETY" },
+            candidates: [{ finishReason: "SAFETY", content: { parts: [] } }],
+          }),
+        ),
+        logError: (...args) => blockLogs.push(args),
+        logWarn: () => {},
+      },
+    );
+    assert.equal(resBlocked.status, 502);
+    const blockedJson = (await resBlocked.json()) as { error: string };
+    assert.doesNotMatch(blockedJson.error, /SAFETY|blockReason|finishReason/);
+    assert.ok(
+      blockLogs.some((entry) => entry.some((v) => typeof v === "string" && v.includes("blockReason=SAFETY") && v.includes("finishReason=SAFETY"))),
+      "Gemini blockReason and finishReason must be surfaced in server error logs",
+    );
+
+    // 7. Oversized Gemini JSON responses are rejected before JSON.parse (both via Content-Length and streamed body)
+    await assert.rejects(
+      () =>
+        voiceTts.synthesizeSpeech("Oversize header", {
+          apiKey: "gm-test-key",
+          maxGeminiResponseBytes: 128,
+          fetchImpl: fakeFetch(() => new Response("{}", { status: 200, headers: { "Content-Length": "256" } })),
+        }),
+      (err: unknown) => err instanceof voiceTts.VoiceTtsError && err.status === 502 && /exceeds 128/.test(err.detail ?? ""),
+    );
+    await assert.rejects(
+      () =>
+        voiceTts.synthesizeSpeech("Oversize stream", {
+          apiKey: "gm-test-key",
+          maxGeminiResponseBytes: 64,
+          fetchImpl: fakeFetch(() => new Response(JSON.stringify({ pad: "x".repeat(200) }), { status: 200 })),
+        }),
+      (err: unknown) => err instanceof voiceTts.VoiceTtsError && err.status === 502 && /exceeded 64/.test(err.detail ?? ""),
+    );
+  } finally {
+    voiceTts.resetWarnedGeminiVoices();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ─── Markdown stripping & streaming sentence chunking ───
@@ -747,6 +1198,16 @@ test("parseVoicePrefs and resolveVadConfig handle defaults, valid overrides, cor
       voiceBargeIn: false,
     },
   );
+
+  // Gemini TTS voice overrides normalize to canonical PascalCase in parseVoicePrefs while normalizeVoiceOverride stays OpenAI-only
+  const geminiPref = voice.parseVoicePrefs(JSON.stringify({ mode: "dictate", voiceOverride: "puck" }));
+  assert.equal(geminiPref.voiceOverride, "Puck");
+  assert.equal(voice.normalizeGeminiVoiceOverride("aoede"), "Aoede");
+  assert.equal(voice.normalizeGeminiVoiceOverride("marin"), null);
+  assert.equal(voice.normalizeVoiceOverride("Puck"), null);
+  assert.equal(voice.normalizeVoiceOverride("Marin"), "marin");
+  assert.equal(voice.normalizeTtsVoiceOverride("zephyr"), "Zephyr");
+  assert.equal(voice.normalizeTtsVoiceOverride("cedar"), "cedar");
 
   // Clamping and sanitization on new Voice Output prefs.
   const clamped = voice.parseVoicePrefs(JSON.stringify({
@@ -1782,7 +2243,7 @@ test("M2 /api/voice/speak validates allowlisted voiceOverride/tonePreset/speechR
     const res = await voiceTts.handleVoiceSpeakPost(req, {
       isVoiceEnabled: () => true,
       getSession: async () => ({ userId: 1 }),
-      config: { openaiApiKey: "sk-test", model: "gpt-4o-mini-tts" },
+      config: { baseUrl: "https://api.openai.com", openaiApiKey: "sk-test", model: "gpt-4o-mini-tts" },
       readAgentVoiceMeta: (id) => voiceTts.readAgentVoiceMeta(id, dir),
       fetchImpl: fakeFetch(() => audioStreamResponse(), capturedOpenAi),
       logError: () => {},
@@ -1847,7 +2308,7 @@ test("M2 /api/voice/speak validates allowlisted voiceOverride/tonePreset/speechR
     const resTts1 = await voiceTts.handleVoiceSpeakPost(reqTts1, {
       isVoiceEnabled: () => true,
       getSession: async () => ({ userId: 1 }),
-      config: { openaiApiKey: "sk-test", model: "tts-1", defaultVoice: "alloy" },
+      config: { baseUrl: "https://api.openai.com", openaiApiKey: "sk-test", model: "tts-1", defaultVoice: "alloy" },
       fetchImpl: fakeFetch(() => audioStreamResponse(), capturedTts1),
       logError: () => {},
     });
