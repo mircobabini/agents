@@ -53,6 +53,7 @@ import {
   normalizeTtsVoiceOverride,
   normalizeVoiceLiveEngine,
   normalizeVoiceTonePreset,
+  parseVoicePresetId,
   parseVoicePrefs,
   pickThinkingAckPhrase,
   planBargeIn,
@@ -88,6 +89,11 @@ import {
   type VoiceDebugBus,
   type VoiceDebugPeerStatus,
 } from "@/lib/voice-debug";
+import {
+  hasActiveDsp,
+  VoiceDspPlayer,
+  type ClientVoicePreset,
+} from "@/lib/voice-dsp";
 
 export type VoiceState = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "blocked";
 
@@ -129,6 +135,7 @@ export type ComposerVoice = {
   voiceThreadId: string | null;
   pausedAway: boolean;
   prefs: VoicePrefs;
+  customPresets?: ClientVoicePreset[];
   updatePrefs: (patch: Partial<VoicePrefs>) => void;
   inputAnalyserRef: RefObject<AnalyserNode | null>;
   outputAnalyserRef: RefObject<AnalyserNode | null>;
@@ -247,6 +254,7 @@ export function useVoiceMode({
   ambientFollowUpMs,
   ttsEchoWindowMs,
   wakeSteerQueueMaxMs,
+  initialCustomPresets,
 }: {
   enabled: boolean;
   activeThreadId: string;
@@ -292,6 +300,8 @@ export function useVoiceMode({
   ttsEchoWindowMs?: number;
   /** Optional max wait for a queued mid-turn steer before it is dropped with a toast (for tests). */
   wakeSteerQueueMaxMs?: number;
+  /** Optional pre-seeded custom DSP voice presets (for tests; bypasses /api/voice/config fetch). */
+  initialCustomPresets?: ClientVoicePreset[];
 }): ComposerVoice {
   const { isEnabled } = useFeatures();
   const supported = useSyncExternalStore(noopSubscribe, browserSupportsVoice, () => false);
@@ -333,6 +343,42 @@ export function useVoiceMode({
   const [ambientWakeWatchActive, setAmbientWakeWatchActive] = useState(false);
   const [voiceToast, setVoiceToast] = useState<string | null>(null);
   const voiceToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [customPresets, setCustomPresets] = useState<ClientVoicePreset[]>(() => initialCustomPresets ?? []);
+  const customPresetsRef = useRef<ClientVoicePreset[]>(customPresets);
+  customPresetsRef.current = customPresets;
+  const voiceConfigPromiseRef = useRef<Promise<void> | null>(null);
+  const dspPlayerRef = useRef<VoiceDspPlayer | null>(null);
+
+  const loadVoiceConfig = useCallback((): Promise<void> => {
+    if (initialCustomPresets !== undefined) return Promise.resolve();
+    const run = (async () => {
+      try {
+        const res = await fetch("/api/voice/config", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { customPresets?: unknown };
+        if (Array.isArray(data?.customPresets)) {
+          const next = data.customPresets as ClientVoicePreset[];
+          customPresetsRef.current = next;
+          setCustomPresets(next);
+        }
+      } catch {
+        // Non-fatal: custom presets are optional and fall back cleanly to built-in voices.
+      }
+    })();
+    voiceConfigPromiseRef.current = run;
+    void run.finally(() => {
+      if (voiceConfigPromiseRef.current === run) {
+        voiceConfigPromiseRef.current = null;
+      }
+    });
+    return run;
+  }, [initialCustomPresets]);
+
+  const getActiveCustomPreset = useCallback((): ClientVoicePreset | null => {
+    const presetId = parseVoicePresetId(prefsRef.current.voiceOverride);
+    if (!presetId) return null;
+    return customPresetsRef.current.find((preset) => preset.id === presetId) ?? null;
+  }, []);
 
   const showVoiceToast = useCallback((message: string) => {
     const clean = message.trim();
@@ -1036,6 +1082,7 @@ export function useVoiceMode({
       htmlAudio.audio.pause();
       URL.revokeObjectURL(htmlAudio.url);
     }
+    dspPlayerRef.current?.stopCurrent();
   }, [endRecentTts]);
 
   const cancelThinkingAck = useCallback((opts?: { stopAudio?: boolean }) => {
@@ -1089,6 +1136,8 @@ export function useVoiceMode({
     transcribeAbortRef.current?.abort();
     transcribeAbortRef.current = null;
     clearSpeechQueue();
+    dspPlayerRef.current?.dispose();
+    dspPlayerRef.current = null;
     workletCaptureRef.current?.dispose();
     workletCaptureRef.current = null;
     if (outputAnalyserRef.current) {
@@ -1693,8 +1742,9 @@ export function useVoiceMode({
     }
     syncActiveEngineUi();
     setCaption("");
+    void loadVoiceConfig();
     beginListeningRef.current({ playEarcon: true });
-  }, [setupOutputBus, syncActiveEngineUi]);
+  }, [loadVoiceConfig, setupOutputBus, syncActiveEngineUi]);
 
   const updatePrefs = useCallback((patch: Partial<VoicePrefs>) => {
     const prevMode = prefsRef.current.mode;
@@ -2196,6 +2246,42 @@ export function useVoiceMode({
       dictateSpeechStoppedPerfRef.current = null;
     }
 
+    let activePreset = getActiveCustomPreset();
+    if (!activePreset && parseVoicePresetId(prefsRef.current.voiceOverride) && voiceConfigPromiseRef.current) {
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          voiceConfigPromiseRef.current,
+          new Promise<void>((resolve) => {
+            timeoutId = setTimeout(resolve, 400);
+          }),
+        ]);
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
+      if (gen !== ttsGenRef.current || !activeSessionRef.current) return;
+      activePreset = getActiveCustomPreset();
+    }
+    const activeDsp = activePreset && hasActiveDsp(activePreset.dsp) ? activePreset.dsp! : null;
+    if (activeDsp && ctx && ctx.state !== "closed" && outAnalyser) {
+      if (outputGainRef.current) {
+        outputGainRef.current.gain.value = outputVolume;
+      }
+      if (!dspPlayerRef.current) {
+        dspPlayerRef.current = new VoiceDspPlayer();
+      }
+      const dspPlayed = await dspPlayerRef.current.playClip({
+        ctx,
+        destination: outAnalyser,
+        decoded,
+        dsp: activeDsp,
+        userSpeechRate: speechRate,
+        isCanceled: () => gen !== ttsGenRef.current || !activeSessionRef.current,
+      });
+      if (dspPlayed) return;
+      // Graceful fallback to unprocessed playback if DSP chain initialization failed.
+    }
+
     const playViaWebAudio = async (rate: number): Promise<void> => {
       if (!decoded.buffer || !ctx || ctx.state === "closed" || !outAnalyser) return;
       if (ctx.state === "suspended") {
@@ -2273,7 +2359,7 @@ export function useVoiceMode({
     ) {
       await playViaWebAudio(speechRate);
     }
-  }, [debugBus]);
+  }, [debugBus, getActiveCustomPreset]);
 
   const pumpTtsQueue = useCallback(() => {
     if (!activeSessionRef.current) return;
@@ -3715,6 +3801,8 @@ export function useVoiceMode({
     transcribeAbortRef.current?.abort();
     transcribeAbortRef.current = null;
     clearSpeechQueue();
+    dspPlayerRef.current?.dispose();
+    dspPlayerRef.current = null;
 
     workletCaptureRef.current?.dispose();
     workletCaptureRef.current = null;
@@ -3898,6 +3986,8 @@ export function useVoiceMode({
       return;
     }
 
+    void loadVoiceConfig();
+
     if (ctx && sourceNode) {
       const attached = await attachWorkletCapture({
         audioCtx: ctx,
@@ -3936,7 +4026,7 @@ export function useVoiceMode({
     syncActiveEngineUi();
     setCaption("");
     beginListening({ playEarcon: true });
-  }, [available, beginAmbientLiveStandby, beginListening, isAmbientLiveActive, resetDraft, setHeardSpeechState, setVoiceState, setupOutputBus, stop, syncActiveEngineUi]);
+  }, [available, beginAmbientLiveStandby, beginListening, isAmbientLiveActive, loadVoiceConfig, resetDraft, setHeardSpeechState, setVoiceState, setupOutputBus, stop, syncActiveEngineUi]);
 
   const toggleMute = useCallback(() => {
     if (!activeSessionRef.current) return;
@@ -4849,6 +4939,7 @@ export function useVoiceMode({
     voiceThreadId,
     pausedAway,
     prefs,
+    customPresets,
     updatePrefs,
     inputAnalyserRef,
     outputAnalyserRef,

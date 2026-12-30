@@ -15,12 +15,15 @@ import {
   ALLOWED_VOICE_OVERRIDES,
   ALLOWED_VOICE_SPEECH_RATES,
   AMBIENT_WAKE_WORD_MAX_CHARS,
+  clampLiveRealtimeSpeechRate,
   clampVoiceOutputVolume,
   clampVoiceSpeechRate,
   DEFAULT_VOICE_PREFS,
+  formatVoicePresetValue,
   getAmbientWakeDisplayName,
   isAmbientAgentNameSupported,
   isCustomAmbientWakeWordInvalid,
+  LIVE_REALTIME_MAX_SPEECH_RATE,
   normalizeScreenShareFps,
   resolveAmbientWakePhrase,
   shouldHandleAmbientWakeHotkey,
@@ -554,7 +557,12 @@ function VoiceOrbDockActive({
     }
   }, [voice.state, voice.muted, ambientStandby, voice.liveConnected, voice.screenSharing, voice.pendingDecision?.decisionId, voice.voiceToast, wakeDisplayName]);
 
-  const effectiveSpeechRate = clampVoiceSpeechRate(voice.prefs.speechRate ?? 1.0);
+  const effectiveSpeechRate = isLive
+    ? clampLiveRealtimeSpeechRate(voice.prefs.speechRate ?? 1.0)
+    : clampVoiceSpeechRate(voice.prefs.speechRate ?? 1.0);
+  const availableSpeechRates = isLive
+    ? ALLOWED_VOICE_SPEECH_RATES.filter((rate) => rate <= LIVE_REALTIME_MAX_SPEECH_RATE)
+    : ALLOWED_VOICE_SPEECH_RATES;
   const effectiveVolume = clampVoiceOutputVolume(voice.prefs.outputVolume ?? 1.0);
   const effectiveTone: VoiceTonePreset = voice.prefs.tonePreset ?? "default";
   const availableVoices: ReadonlyArray<string> = isLive
@@ -562,8 +570,14 @@ function VoiceOrbDockActive({
       ? ALLOWED_GPT_LIVE_VOICES
       : ALLOWED_VOICE_OVERRIDES
     : ALLOWED_GEMINI_TTS_VOICES;
-  const effectiveVoiceOverride =
-    voice.prefs.voiceOverride && availableVoices.includes(voice.prefs.voiceOverride)
+  const customPresets = !isLive ? (voice.customPresets ?? []) : [];
+  const matchedCustomPreset =
+    !isLive && voice.prefs.voiceOverride
+      ? customPresets.find((preset) => formatVoicePresetValue(preset.id) === voice.prefs.voiceOverride) ?? null
+      : null;
+  const effectiveVoiceOverride = matchedCustomPreset
+    ? formatVoicePresetValue(matchedCustomPreset.id)
+    : voice.prefs.voiceOverride && availableVoices.includes(voice.prefs.voiceOverride)
       ? voice.prefs.voiceOverride
       : null;
   const effectiveStyleNote = voice.prefs.customStyleNote ?? "";
@@ -574,7 +588,8 @@ function VoiceOrbDockActive({
     effectiveVolume < 1.0 ||
     effectiveStyleNote.length > 0;
   const outputOverrideParts: string[] = [];
-  if (effectiveVoiceOverride) outputOverrideParts.push(formatVoiceLabel(effectiveVoiceOverride));
+  if (matchedCustomPreset) outputOverrideParts.push(matchedCustomPreset.label);
+  else if (effectiveVoiceOverride) outputOverrideParts.push(formatVoiceLabel(effectiveVoiceOverride));
   if (effectiveSpeechRate !== 1.0) outputOverrideParts.push(`${effectiveSpeechRate}×`);
   if (effectiveTone !== "default") {
     const toneOpt = TONE_PRESET_OPTIONS.find((t) => t.id === effectiveTone);
@@ -1105,11 +1120,30 @@ function VoiceOrbDockActive({
                     <option value="">
                       Auto{isLive && voice.liveVoice ? ` (${formatVoiceLabel(voice.liveVoice)})` : " (agent default)"}
                     </option>
-                    {availableVoices.map((voiceId) => (
-                      <option key={voiceId} value={voiceId}>
-                        {formatVoiceLabel(voiceId)}
-                      </option>
-                    ))}
+                    {!isLive && customPresets.length > 0 ? (
+                      <>
+                        <optgroup label="Custom Presets">
+                          {customPresets.map((preset) => (
+                            <option key={preset.id} value={formatVoicePresetValue(preset.id)}>
+                              {preset.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Built-in Voices">
+                          {availableVoices.map((voiceId) => (
+                            <option key={voiceId} value={voiceId}>
+                              {formatVoiceLabel(voiceId)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </>
+                    ) : (
+                      availableVoices.map((voiceId) => (
+                        <option key={voiceId} value={voiceId}>
+                          {formatVoiceLabel(voiceId)}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
@@ -1122,14 +1156,18 @@ function VoiceOrbDockActive({
                       {effectiveSpeechRate}×
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-1" role="group" aria-label="Speech speed">
-                    {ALLOWED_VOICE_SPEECH_RATES.map((rate) => {
+                  <div
+                    className={`grid gap-1 ${isLive ? "grid-cols-4" : "grid-cols-5"}`}
+                    role="group"
+                    aria-label="Speech speed"
+                  >
+                    {availableSpeechRates.map((rate) => {
                       const selected = effectiveSpeechRate === rate;
                       return (
                         <button
                           key={rate}
                           aria-pressed={selected}
-                          className="rounded-lg border px-1.5 py-1 text-[11px] font-medium transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg-accent)]"
+                          className="rounded-lg border px-1 py-1 text-[11px] font-medium transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg-accent)]"
                           onClick={() => voice.updatePrefs({ speechRate: rate })}
                           style={
                             selected

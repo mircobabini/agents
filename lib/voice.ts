@@ -343,8 +343,12 @@ export type VoiceResponseStyle = "conversational" | "direct";
 
 export type VoiceTonePreset = "default" | "concise" | "direct" | "conversational" | "detailed";
 
-export const ALLOWED_VOICE_SPEECH_RATES = [0.85, 1.0, 1.15, 1.3] as const;
+export const ALLOWED_VOICE_SPEECH_RATES = [
+  0.75, 0.85, 1.0, 1.15, 1.25, 1.3, 1.4, 1.5, 1.75, 2.0,
+] as const;
 export type AllowedVoiceSpeechRate = (typeof ALLOWED_VOICE_SPEECH_RATES)[number];
+/** OpenAI Realtime API caps session audio.output.speed at 1.5x. */
+export const LIVE_REALTIME_MAX_SPEECH_RATE = 1.5;
 
 export const ALLOWED_VOICE_TONE_PRESETS: ReadonlyArray<VoiceTonePreset> = [
   "default",
@@ -380,6 +384,43 @@ export const ALLOWED_GEMINI_TTS_VOICES = [
   "Alnilam",
 ] as const;
 
+/** All verified prebuilt voices accepted by Gemini TTS models. */
+export const GEMINI_TTS_PREBUILT_VOICES = [
+  "Achernar",
+  "Achird",
+  "Algenib",
+  "Algieba",
+  "Alnilam",
+  "Aoede",
+  "Autonoe",
+  "Callirrhoe",
+  "Charon",
+  "Despina",
+  "Enceladus",
+  "Erinome",
+  "Fenrir",
+  "Gacrux",
+  "Iapetus",
+  "Kore",
+  "Laomedeia",
+  "Leda",
+  "Orus",
+  "Puck",
+  "Pulcherrima",
+  "Rasalgethi",
+  "Sadachbia",
+  "Sadaltager",
+  "Schedar",
+  "Sulafat",
+  "Umbriel",
+  "Vindemiatrix",
+  "Zephyr",
+  "Zubenelgenubi",
+] as const;
+
+export const VOICE_PRESET_PREFIX = "preset:";
+export const VOICE_PRESET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
 /** Documented OpenAI GPT-Live 1.2 output voices (default "marin"), including shared OpenAI voices so user picks persist cleanly. */
 export const ALLOWED_GPT_LIVE_VOICES = [
   "marin",
@@ -406,11 +447,13 @@ export const ALLOWED_GPT_LIVE_VOICES = [
   "delta",
   "cinder",
 ] as const;
-
 const ALLOWED_VOICE_OVERRIDE_SET = new Set<string>(ALLOWED_VOICE_OVERRIDES);
 const ALLOWED_GPT_LIVE_VOICE_SET = new Set<string>(ALLOWED_GPT_LIVE_VOICES);
 const ALLOWED_GEMINI_TTS_VOICE_BY_LOWER = new Map<string, string>(
   ALLOWED_GEMINI_TTS_VOICES.map((voice) => [voice.toLowerCase(), voice]),
+);
+const GEMINI_TTS_PREBUILT_BY_LOWER = new Map<string, string>(
+  GEMINI_TTS_PREBUILT_VOICES.map((voice) => [voice.toLowerCase(), voice]),
 );
 const ALLOWED_VOICE_TONE_SET = new Set<string>(ALLOWED_VOICE_TONE_PRESETS);
 
@@ -418,7 +461,7 @@ export const VOICE_CUSTOM_STYLE_NOTE_MAX_CHARS = 160;
 export const VOICE_OUTPUT_VOLUME_MIN = 0.2;
 export const VOICE_OUTPUT_VOLUME_MAX = 1.0;
 
-/** Clamp/snap a speech rate into the allowlisted discrete steps (0.85 | 1.0 | 1.15 | 1.3). */
+/** Clamp/snap a speech rate into the allowlisted discrete steps (0.75x through 2.0x). */
 export function clampVoiceSpeechRate(rate: unknown): AllowedVoiceSpeechRate {
   const num = typeof rate === "number" ? rate : Number(rate);
   if (!Number.isFinite(num)) return 1.0;
@@ -432,6 +475,12 @@ export function clampVoiceSpeechRate(rate: unknown): AllowedVoiceSpeechRate {
     }
   }
   return best;
+}
+
+/** Clamp a speech rate into OpenAI Realtime's supported output.speed ceiling (<= 1.5x). */
+export function clampLiveRealtimeSpeechRate(rate: unknown): AllowedVoiceSpeechRate {
+  const snapped = clampVoiceSpeechRate(rate);
+  return snapped > LIVE_REALTIME_MAX_SPEECH_RATE ? LIVE_REALTIME_MAX_SPEECH_RATE : snapped;
 }
 
 /** Step speech rate slower, faster, or reset to normal within ALLOWED_VOICE_SPEECH_RATES. */
@@ -470,6 +519,33 @@ export function normalizeGeminiVoiceOverride(raw: unknown): string | null {
   return clean ? (ALLOWED_GEMINI_TTS_VOICE_BY_LOWER.get(clean) ?? null) : null;
 }
 
+/** Normalize any supported Gemini TTS prebuilt voice name into canonical casing, or null if unsupported. */
+export function normalizeGeminiTtsVoice(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase();
+  return clean ? (GEMINI_TTS_PREBUILT_BY_LOWER.get(clean) ?? null) : null;
+}
+
+/** Extract a safe custom voice preset slug from a `"preset:<id>"` selection, or null if invalid. */
+export function parseVoicePresetId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith(VOICE_PRESET_PREFIX)) return null;
+  const slug = trimmed.slice(VOICE_PRESET_PREFIX.length).trim().toLowerCase();
+  return VOICE_PRESET_ID_RE.test(slug) ? slug : null;
+}
+
+/** Format a custom voice preset slug into its dropdown/preference value (`"preset:<id>"`). */
+export function formatVoicePresetValue(presetId: string): string {
+  return `${VOICE_PRESET_PREFIX}${presetId.trim().toLowerCase()}`;
+}
+
+/** Normalize a `"preset:<id>"` voice selection into canonical `"preset:<slug>"` form, or null if invalid. */
+export function normalizeVoicePresetSelection(raw: unknown): string | null {
+  const id = parseVoicePresetId(raw);
+  return id ? formatVoicePresetValue(id) : null;
+}
+
 /** Normalize an allowlisted GPT-Live 1.2 voice override name, returning null when unset or not allowlisted. */
 export function normalizeGptLiveVoiceOverride(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -477,9 +553,10 @@ export function normalizeGptLiveVoiceOverride(raw: unknown): string | null {
   return clean && ALLOWED_GPT_LIVE_VOICE_SET.has(clean) ? clean : null;
 }
 
-/** Normalize a voice override across Gemini TTS (Dictate), OpenAI Realtime, and GPT-Live 1.2 allowlists. */
+/** Normalize a voice override across custom presets (`preset:<id>`), Gemini TTS (Dictate), OpenAI Realtime, and GPT-Live 1.2 allowlists. */
 export function normalizeTtsVoiceOverride(raw: unknown): string | null {
   return (
+    normalizeVoicePresetSelection(raw) ??
     normalizeGeminiVoiceOverride(raw) ??
     normalizeVoiceOverride(raw) ??
     normalizeGptLiveVoiceOverride(raw)
@@ -667,7 +744,7 @@ export function buildLiveOutputSessionUpdateEvent(opts: {
   if (typeof opts.speed === "number" && Number.isFinite(opts.speed)) {
     session.audio = {
       output: {
-        speed: clampVoiceSpeechRate(opts.speed),
+        speed: clampLiveRealtimeSpeechRate(opts.speed),
       },
     };
     hasField = true;
@@ -792,10 +869,24 @@ const TONE_LABELS: Record<VoiceTonePreset, string> = {
 /** Format a compact human-readable label for a voice output pref patch (for dock toasts / chips). */
 export function formatVoiceOutputSummary(
   patch: Partial<Pick<VoicePrefs, "voiceOverride" | "speechRate" | "tonePreset" | "outputVolume">>,
+  opts?: { customPresets?: ReadonlyArray<{ id: string; label: string }> },
 ): string {
   const parts: string[] = [];
   if (patch.voiceOverride) {
-    parts.push(patch.voiceOverride[0].toUpperCase() + patch.voiceOverride.slice(1));
+    const presetId = parseVoicePresetId(patch.voiceOverride);
+    if (presetId) {
+      const matched = opts?.customPresets?.find((preset) => preset.id === presetId);
+      parts.push(
+        matched?.label ||
+          presetId
+            .split(/[-_]+/)
+            .filter(Boolean)
+            .map((word) => word[0].toUpperCase() + word.slice(1))
+            .join(" "),
+      );
+    } else {
+      parts.push(patch.voiceOverride[0].toUpperCase() + patch.voiceOverride.slice(1));
+    }
   }
   if (patch.speechRate !== undefined) {
     parts.push(`${patch.speechRate}×`);
