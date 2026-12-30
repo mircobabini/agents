@@ -72,13 +72,18 @@ export async function POST(request: Request) {
   ensureSessionWatcher();
   try {
     const ids = parseAttachmentIds(body.attachmentIds);
+    const parentAgentId = orchestratorThreadId ? (getThread(orchestratorThreadId)?.agent_id ?? null) : null;
+    const resolvedAgentSlug = str("agentId") ?? thread.agent_id ?? workspace?.agent_id ?? parentAgentId ?? null;
+    if (!thread.agent_id && resolvedAgentSlug) {
+      updateThread(threadId, { agentId: resolvedAgentSlug });
+    }
     const session = await startSession({
       threadId,
       harness: runHarness,
       model: pickOk ? str("model") : null,
       effort: pickOk ? str("effort") : null,
       workspace,
-      agentSlug: str("agentId") ?? thread.agent_id ?? null,
+      agentSlug: resolvedAgentSlug,
       prompt,
       attachmentIds: ids,
       skipPermissions: sessionSkipPermissions(body.skipPermissions, guard.isAdmin),

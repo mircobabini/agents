@@ -41,11 +41,13 @@ export async function POST(request: Request) {
   // instances inherited from an old chat are silently dropped.
   // Non-admins only get a workspace whose sessions list them.
   let workspaceId = session.role === "admin" || nonAdminMayUseWorkspace(session.userId, body.workspaceId) ? (body.workspaceId ?? null) : null;
+  let workspace = null;
   if (workspaceId) {
-    const workspace = getWorkspace(workspaceId);
+    workspace = getWorkspace(workspaceId);
     if (!workspace || workspace.status !== "ready") {
       console.warn("[threads] dropped non-ready workspace from new thread", { workspaceId, status: workspace?.status ?? "missing" });
       workspaceId = null;
+      workspace = null;
     }
   }
 
@@ -55,6 +57,9 @@ export async function POST(request: Request) {
     const refused = workerLinkRefusal(orchestratorThreadId, null, session.userId);
     if (refused) return Response.json({ error: refused.message, code: "worker_link_refused", reason: refused.reason }, { status: 409 });
   }
+
+  const parentAgentId = orchestratorThreadId ? (getThread(orchestratorThreadId)?.agent_id ?? null) : null;
+  const resolvedAgentId = body.agentId ?? workspace?.agent_id ?? parentAgentId ?? null;
 
   const thread = createThread({
     id: body.id,
@@ -66,7 +71,7 @@ export async function POST(request: Request) {
     projectId: isFeatureEnabled("projects") ? body.projectId : undefined,
     skillId: body.skillId,
     voiceId: body.voiceId,
-    agentId: body.agentId ?? null,
+    agentId: resolvedAgentId,
     workspaceId,
   });
   if (orchestratorThreadId) {
