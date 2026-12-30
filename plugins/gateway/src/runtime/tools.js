@@ -779,6 +779,9 @@ export function buildTools({ context, profile, deployment, acl, onToolEvent, tur
 
   // Populated after plugin tools merge and ACL filtering runs; read lazily on execution.
   let allowedToolNames = null;
+  // Prevent a model loop from re-firing the same skill (or replaying its cache
+  // into Slack) multiple times within a single turn.
+  const invokedSkills = new Set();
   const urlGuards = deployment.tools?.url_guards || [];
   const checkUrlGuard = (url) => evaluateUrlGuard(url, urlGuards, allowedToolNames);
 
@@ -1180,6 +1183,32 @@ export function buildTools({ context, profile, deployment, acl, onToolEvent, tur
           if (value === undefined || value === null || value === "") continue;
           stringParams[String(key).toUpperCase()] = String(value);
         }
+        // Reject missing required params before starting the runner or writing cache.
+        const explicitReq = Array.isArray(loaded.frontmatter?.required_params)
+          ? loaded.frontmatter.required_params.map((k) => String(k).toUpperCase())
+          : [];
+        const rawFmParams = Array.isArray(loaded.frontmatter?.params) ? loaded.frontmatter.params : [];
+        const isObjectParamList = rawFmParams.some((p) => p && typeof p === "object");
+        const mustHave = explicitReq.length
+          ? explicitReq
+          : isObjectParamList
+            ? (loaded.required_params || []).map((k) => String(k).toUpperCase())
+            : (loaded.required_params?.length ? [String(loaded.required_params[0]).toUpperCase()] : []);
+        const missing = mustHave.filter((k) => !stringParams[k]);
+        if (missing.length > 0) {
+          return {
+            ok: false,
+            error: `Missing required param(s) for skill '${loaded.name}': ${missing.join(", ")}. Pass them via params, e.g. { ${missing[0]}: "..." }.`,
+          };
+        }
+        const dedupeKey = `${loaded.name}:${JSON.stringify(Object.entries(stringParams).sort(([a], [b]) => a.localeCompare(b)))}`;
+        if (invokedSkills.has(dedupeKey)) {
+          return {
+            ok: false,
+            duplicate: true,
+            error: `Skill '${loaded.name}' was already started or served from cache with these exact params in this turn. Do not call run_skill again with the same arguments.`,
+          };
+        }
         try {
           const handle = await startSkillRunner({
             deployment,
@@ -1197,8 +1226,9 @@ export function buildTools({ context, profile, deployment, acl, onToolEvent, tur
             skillFile: loaded.filename,
             platform: context.platform,
           });
+          invokedSkills.add(dedupeKey);
           if (handle?.cached) {
-            return { ok: true, cached: true, note: "Served from today's cache — output already posted to this thread. Suggest REFRESH=1 for a fresh run." };
+            return { ok: true, cached: true, note: "Served from today's cache — output already posted to this thread. Do NOT call run_skill again; suggest REFRESH=1 to the user if they want a fresh run." };
           }
           return {
             ok: true,

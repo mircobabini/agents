@@ -913,7 +913,10 @@ export async function start(args) {
         if (warnings.length > 0) {
           console.warn(`[skills] ${skillName} validation: ${warnings.join("; ")}`);
         }
-        if (cacheEnabled && cachePath) {
+        const expectsParams = (Array.isArray(frontmatter.required_params) && frontmatter.required_params.length > 0)
+          || (Array.isArray(frontmatter.params) && frontmatter.params.some((p) => typeof p === "string" || p?.required === true || p?.required === "true"));
+        const hasWorkflowParams = Object.keys(workflowParams).length > 0;
+        if (cacheEnabled && cachePath && (!expectsParams || hasWorkflowParams)) {
           writeCache(cachePath, rawOutput, cacheDir, { allowedRoots: uploadRoots });
         }
         await postSkillOutput({
