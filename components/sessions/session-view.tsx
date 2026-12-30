@@ -324,8 +324,12 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
   useEffect(() => { onToolRef.current = onToolActivity; }, [onToolActivity]);
   const onPendingStartResolvedRef = useRef(onPendingStartResolved);
   useEffect(() => { onPendingStartResolvedRef.current = onPendingStartResolved; }, [onPendingStartResolved]);
+  const pendingStartRef = useRef(pendingStart);
+  useEffect(() => { pendingStartRef.current = pendingStart; }, [pendingStart]);
 
-  const clearDeniedState = useCallback(() => {
+  const clearDeniedState = useCallback((status: number) => {
+    // Our own chat is still being saved or its session created: a 404 means "not yet", not "private".
+    if (pendingStartRef.current && status === 404) return;
     earlierGen.current += 1;
     itemsRef.current = [];
     liveCursor.current = null;
@@ -348,7 +352,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       .then((d) => {
         if (!d || d.stale || !mountedRef.current || threadIdRef.current !== reqThread || gen !== getSessionCacheGeneration() || !tailRunner.current.isActive()) return;
         if (d.denied) {
-          clearDeniedState();
+          clearDeniedState(d.status);
           return;
         }
         if (tGen !== getSessionThreadGeneration(reqThread)) return;
@@ -379,7 +383,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
           });
           if (!isCurrent() || !mountedRef.current || threadIdRef.current !== reqThread || fetched.stale || gen !== getSessionCacheGeneration()) return;
           if (fetched.denied) {
-            clearDeniedState();
+            clearDeniedState(fetched.status);
             return;
           }
           if (tGen !== getSessionThreadGeneration(reqThread)) return;
@@ -483,7 +487,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     const fetched = await fetchSessionTranscriptBefore(reqThread, beforeCursor, 60);
     if (!mountedRef.current || threadIdRef.current !== reqThread || seq !== earlierGen.current || fetched.stale || cacheGen !== getSessionCacheGeneration()) return;
     if (fetched.denied) {
-      clearDeniedState();
+      clearDeniedState(fetched.status);
       return;
     }
     if (tGen !== getSessionThreadGeneration(reqThread) || !fetched.data) return;
