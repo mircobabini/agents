@@ -935,8 +935,8 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
       optsRef.current.onStateChange("listening");
       optsRef.current.onCaptionChange(
         reason === "voice_pause"
-          ? "Live voice paused — tap to reconnect."
-          : `Live voice paused after ${detail ?? formatIdleHangupDuration(idleHangupMs)} idle — tap to reconnect.`,
+          ? "Tap Reconnect to resume"
+          : `Idle for ${detail ?? formatIdleHangupDuration(idleHangupMs)} — tap Reconnect to resume`,
       );
     },
     [disconnect, idleHangupMs, isAmbientGatingActive],
@@ -2646,7 +2646,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
           setSuspended(true);
           disconnect({ keepalive: true, preserveSuspended: true });
           if (reason === "muted") {
-            optsRef.current.onCaptionChange("Live voice hung up while muted — unmute to reconnect.");
+            optsRef.current.onCaptionChange("Hung up while muted — unmute to reconnect");
           }
         }, gatedHangupMs);
       }
@@ -3159,7 +3159,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
             setSuspended(true);
             disconnect({ keepalive: true, preserveSuspended: true, immediate: true });
             optsRef.current.onStateChange("listening");
-            optsRef.current.onCaptionChange("Live voice ended — tap Reconnect to resume.");
+            optsRef.current.onCaptionChange("Session ended — tap Reconnect to resume");
           }
           break;
         }
@@ -3274,9 +3274,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
     setSuspended(false);
     optsRef.current.onErrorChange(null);
     optsRef.current.onStateChange("connecting");
-    optsRef.current.onCaptionChange(
-      engine === "gpt-live" ? "Connecting GPT-Live 1.2…" : "Connecting Live voice…",
-    );
+    optsRef.current.onCaptionChange("");
 
     const micTrack = connectOpts.muted ? null : (connectOpts.stream.getAudioTracks()[0] ?? null);
 
@@ -3572,7 +3570,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
           disconnect({ keepalive: true, preserveSuspended: true });
           optsRef.current.onStateChange("listening");
           optsRef.current.onCaptionChange(
-            "Live voice reached max session duration — tap Reconnect to continue.",
+            "Reached max session duration — tap Reconnect to continue",
           );
         }, effectiveMaxDurationMs);
         maxDurationTimerRef.current.unref?.();
@@ -3581,7 +3579,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
       // Re-check gated/pausedAway after connect completes so navigating away or muting mid-connect immediately gates & arms hangup timer.
       if (nowGated) {
         setGated(true, gateReason);
-        optsRef.current.onCaptionChange(gateReason === "muted" ? "Mic muted — tap to speak." : "");
+        optsRef.current.onCaptionChange(gateReason === "muted" ? "Tap the mic button to resume" : "");
         optsRef.current.onStateChange("listening");
         return true;
       }
@@ -3625,16 +3623,7 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
         }
       } else {
         playVoiceEarcon(connectOpts.audioCtx, "ready", { enabled: optsRef.current.earconsEnabled });
-        const activeCadence = optsRef.current.cadence ?? "normal";
-        optsRef.current.onCaptionChange(
-          engine === "gpt-live"
-            ? screenSharingRef.current
-              ? "GPT-Live 1.2 connected — sharing screen."
-              : "GPT-Live 1.2 ready — speak naturally."
-            : activeCadence === "manual"
-              ? "Manual mode — tap Send when finished speaking."
-              : "Live voice ready — speak naturally.",
-        );
+        optsRef.current.onCaptionChange("");
         optsRef.current.onStateChange("listening");
       }
       return true;
@@ -3822,10 +3811,10 @@ export function useLiveVoice(opts: UseLiveVoiceOptions): LiveVoiceController {
         manualBufferWindowStartMsRef.current = gatedRef.current ? null : Date.now();
         optsRef.current.onHeardSpeechChange(false);
         if (!gatedRef.current && playbackStartedAtRef.current === null && !responseQueueRef.current?.isActive) {
-          optsRef.current.onCaptionChange("Manual mode — tap Send when finished speaking.");
+          optsRef.current.onCaptionChange("");
         }
       } else if (!gatedRef.current && playbackStartedAtRef.current === null && !responseQueueRef.current?.isActive) {
-        optsRef.current.onCaptionChange("Live voice ready — speak naturally.");
+        optsRef.current.onCaptionChange("");
       }
     }
     return ok;
