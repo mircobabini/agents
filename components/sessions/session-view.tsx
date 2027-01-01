@@ -34,7 +34,7 @@ import { CollapsibleUserText } from "@/components/collapsible-user-text";
 import { sentMessageKey } from "@/lib/user-message-collapse";
 import { appMessageOf, foldedReminderReplies, type AppMessage } from "@/lib/sessions/app-messages";
 import { isDismissalOnly } from "@/lib/orchestrator/unfiled-ask";
-import { fetchSessionInfo, fetchSessionTranscript, fetchSessionTranscriptBefore, forgetSession, getCachedSession, getSessionCacheGeneration, getSessionThreadGeneration, setCachedSession } from "@/lib/session-cache";
+import { clearCachedPendingSends, fetchSessionInfo, fetchSessionTranscript, fetchSessionTranscriptBefore, forgetSession, getCachedPendingSends, getCachedSession, getSessionCacheGeneration, getSessionThreadGeneration, setCachedPendingSends, setCachedSession, subscribePendingSends } from "@/lib/session-cache";
 
 type ToolInfo = { name?: string; summary?: string; detail?: string; status?: string; error?: string } | string | null;
 type PaneLiveState = {
@@ -113,6 +113,21 @@ function sameTranscript(a: Item[], b: Item[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (a[i].id !== b[i].id || a[i].role !== b[i].role || a[i].text !== b[i].text || toolKey(a[i]) !== toolKey(b[i])) return false;
+  }
+  return true;
+}
+
+function samePendingSends(a: ReadonlyArray<PendingSend>, b: ReadonlyArray<PendingSend>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id
+      || a[i].text !== b[i].text
+      || a[i].need !== b[i].need
+      || a[i].after !== b[i].after
+      || a[i].ahead !== b[i].ahead
+      || a[i].sentAt !== b[i].sentAt
+    ) return false;
   }
   return true;
 }
@@ -287,7 +302,9 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }, [draft]);
   // Messages sent after the first, shown as sent until the transcript has that many more user turns.
-  const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
+  const [pendingSends, setPendingSends] = useState<PendingSend[]>(() => (
+    initialCache.current?.session?.closed_at ? [] : getCachedPendingSends(threadId)
+  ));
   const [sending, setSending] = useState(false);
   const [answeringDialog, setAnsweringDialog] = useState(false);
   const [turnSettling, setTurnSettling] = useState(false);
@@ -328,6 +345,32 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
   const pendingStartRef = useRef(pendingStart);
   useEffect(() => { pendingStartRef.current = pendingStart; }, [pendingStart]);
 
+  const updatePendingSends = useCallback((
+    updater: PendingSend[] | ((prev: PendingSend[]) => PendingSend[]),
+    forThreadId = threadIdRef.current,
+  ) => {
+    if (!mountedRef.current || forThreadId !== threadIdRef.current) {
+      const prev = getCachedPendingSends(forThreadId);
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      setCachedPendingSends(forThreadId, next);
+      return;
+    }
+    const next = typeof updater === "function" ? updater(pendingRef.current) : updater;
+    pendingRef.current = next;
+    setPendingSends(next);
+    setCachedPendingSends(forThreadId, next);
+  }, []);
+
+  // Sync external cache mutations (e.g. a prior view's in-flight send failing after this chat reopened).
+  useEffect(() => {
+    return subscribePendingSends(threadId, (next) => {
+      if (!mountedRef.current || threadIdRef.current !== threadId) return;
+      if (samePendingSends(pendingRef.current, next)) return;
+      pendingRef.current = next;
+      setPendingSends(next);
+    });
+  }, [threadId]);
+
   const clearDeniedState = useCallback((status: number) => {
     // Our own chat is still being saved or its session created: a 404 means "not yet", not "private".
     if (pendingStartRef.current && status === 404) return;
@@ -335,6 +378,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     itemsRef.current = [];
     liveCursor.current = null;
     beforeCursorRef.current = null;
+    updatePendingSends([], threadIdRef.current);
     setItems([]);
     setBeforeCursor(null);
     setInfo(null);
@@ -343,7 +387,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     setNoTranscript(false);
     setLoaded(true);
     onInfoRef.current?.(null);
-  }, []);
+  }, [updatePendingSends]);
 
   const loadInfo = useCallback(() => {
     const reqThread = threadId;
@@ -419,7 +463,9 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
             }
             if (!sameTranscript(prevItems, next)) { itemsRef.current = next; setItems(next); }
             // The turn count from send time still retires a heal. A new log does not.
-            if (data.reset) setPendingSends((prev) => (prev.length ? rebaseOnReset(prev, prevItems, next, data.reset_reason) : prev));
+            if (data.reset && !fetched.pendingRebased && pendingRef.current.length) {
+              updatePendingSends((prev) => rebaseOnReset(prev, prevItems, next, data.reset_reason), reqThread);
+            }
             if (data.live_cursor) liveCursor.current = data.live_cursor;
             setCachedSession(reqThread, {
               items: next,
@@ -475,7 +521,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       },
       { force: opts?.force, priority: heal.current },
     );
-  }, [threadId, clearDeniedState]);
+  }, [threadId, clearDeniedState, updatePendingSends]);
 
   const loadEarlier = useCallback(async () => {
     if (!beforeCursor) return;
@@ -529,17 +575,31 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     screenFlight.current.reset();
     itemsRef.current = (cached?.items as Item[] | undefined) ?? [];
     if (cached?.session) onInfoRef.current?.(cached.session);
-    pendingRef.current = [];
-    setPendingSends([]);
+    const restoredPending = cached?.session?.closed_at ? [] : getCachedPendingSends(threadId);
+    if (cached?.session?.closed_at) clearCachedPendingSends(threadId);
+    pendingRef.current = restoredPending;
+    setPendingSends(restoredPending);
+    if (restoredPending.length > 0) {
+      // Force a full healing tail read so a mid-turn steer written out of order (or while away) reconciles immediately.
+      heal.current = true;
+      liveCursor.current = null;
+    }
     setDenied(false);
     setBgExpanded(false);
     stickToBottom.current = true;
     const t = setTimeout(() => { loadInfo(); void loadTail(); }, 0);
+    const followUp = restoredPending.length > 0 ? setTimeout(() => {
+      if (!mountedRef.current || threadIdRef.current !== threadId || !pendingRef.current.length) return;
+      heal.current = true;
+      liveCursor.current = null;
+      void loadTail();
+    }, 1500) : null;
     const screen = screenFlight.current;
     return () => {
       prevLive.current = null;
       earlierGen.current += 1;
       clearTimeout(t);
+      if (followUp) clearTimeout(followUp);
       tailRunner.current.cancel();
       screen.reset();
     };
@@ -560,6 +620,10 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     itemsRef.current = [];
     liveCursor.current = null;
     beforeCursorRef.current = null;
+    const nextPending = cacheScopeKey === null ? [] : getCachedPendingSends(threadId);
+    pendingRef.current = nextPending;
+    setPendingSends(nextPending);
+    if (nextPending.length > 0) heal.current = true;
     setItems([]);
     setBeforeCursor(null);
     setInfo(null);
@@ -572,7 +636,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       loadInfo();
       void loadTail({ force: true });
     }
-  }, [cacheScopeKey, loadInfo, loadTail]);
+  }, [cacheScopeKey, threadId, loadInfo, loadTail]);
 
   // The session moved (inbox push): pull new transcript items, and the screen if it's showing.
   useEffect(() => {
@@ -582,7 +646,12 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       if (showScreen || noTranscript) loadScreen();
       return;
     }
-    const t = setTimeout(() => { loadInfo(); void loadTail(); if (showScreen || noTranscript) loadScreen(); }, 150);
+    const t = setTimeout(() => {
+      if (pendingRef.current.length) { heal.current = true; liveCursor.current = null; }
+      loadInfo();
+      void loadTail();
+      if (showScreen || noTranscript) loadScreen();
+    }, 150);
     return () => clearTimeout(t);
   }, [threadId, liveTick, loadInfo, loadTail, loadScreen, showScreen, noTranscript]);
 
@@ -700,6 +769,18 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
 
   // Starting up: follow the session until the harness picks up the first message.
   const closed = !!info?.closed_at;
+  // Prune retired pending sends from state/cache/sessionStorage once the transcript catches up or the session ends.
+  useEffect(() => {
+    if (closed) {
+      if (pendingRef.current.length > 0) updatePendingSends([], threadId);
+      return;
+    }
+    if (!loaded || pendingRef.current.length === 0) return;
+    const waiting = filterWaitingPendingSends(pendingRef.current, items);
+    if (waiting.length !== pendingRef.current.length) {
+      updatePendingSends(waiting, threadId);
+    }
+  }, [closed, loaded, items, pendingSends, threadId, updatePendingSends]);
   const transcriptStarted = hasSessionTranscriptStarted(items, beforeCursor);
   const awaitingFirst = !!pendingStart && !pendingStart.starting && !closed && (info?.harness ?? harnessId) !== "shell" && !transcriptStarted;
   useEffect(() => {
@@ -834,6 +915,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     }
     setSending(true);
     setError(null);
+    const reqThread = threadId;
     const pendingId = draftId.current;
     // Its own id: a retry reuses draftId (herdr dedupe) and must not overwrite an earlier failed copy.
     const unsentId = `${pendingId}#${Date.now()}`;
@@ -844,10 +926,10 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
     const need = userTurnCount + ahead + 1;
     const after = items.length ? items[items.length - 1].id : null;
     const shown = fileIds.length ? `${text}${text ? " " : ""}[${fileIds.length} file${fileIds.length === 1 ? "" : "s"} attached]` : text;
-    setPendingSends((prev) => [...prev, { id: pendingId, text: shown, need, after, ahead }]);
+    updatePendingSends((prev) => [...prev, { id: pendingId, text: shown, need, after, ahead, sentAt: Date.now() }], reqThread);
     if (stored) setDraft("");
     try {
-      const res = await fetch(`/api/sessions/${threadId}/prompt`, {
+      const res = await fetch(`/api/sessions/${reqThread}/prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, clientId: draftId.current, attachmentIds: fileIds }),
@@ -860,12 +942,12 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       sendSucceeded(unsentId);
       if (!stored) setDraft((d) => (d === raw ? "" : d));
       attach.clear(fileIds);
-      draftId.current = `${threadId}:${Date.now()}`;
+      draftId.current = `${reqThread}:${Date.now()}`;
       stickToBottom.current = true;
       setTimeout(() => { void loadTail(); }, 600);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Couldn't send";
-      setPendingSends((prev) => prev.filter((p) => p.id !== pendingId));
+      updatePendingSends((prev) => prev.filter((p) => p.id !== pendingId), reqThread);
       fail(unsentId, message, stored);
       setError(message);
       if (voice?.active && !wasWorkingOnSend) voice.bargeIn({ skipStopGeneration: true });
@@ -886,13 +968,14 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
 
     setSending(true);
     setError(null);
-    const pendingId = `${threadId}:voice:${Date.now()}`;
+    const reqThread = threadId;
+    const pendingId = `${reqThread}:voice:${Date.now()}`;
     const ahead = (firstPrompt ? 1 : 0) + pendingShown.length;
     const need = userTurnCount + ahead + 1;
     const after = items.length ? items[items.length - 1].id : null;
-    setPendingSends((prev) => [...prev, { id: pendingId, text, need, after, ahead }]);
+    updatePendingSends((prev) => [...prev, { id: pendingId, text, need, after, ahead, sentAt: Date.now() }], reqThread);
     try {
-      const res = await fetch(`/api/sessions/${threadId}/prompt`, {
+      const res = await fetch(`/api/sessions/${reqThread}/prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, clientId: pendingId, attachmentIds: [] }),
@@ -905,7 +988,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
       stickToBottom.current = true;
       setTimeout(() => { void loadTail(); }, 600);
     } catch (err) {
-      setPendingSends((prev) => prev.filter((p) => p.id !== pendingId));
+      updatePendingSends((prev) => prev.filter((p) => p.id !== pendingId), reqThread);
       const message = err instanceof Error ? err.message : "Couldn't send";
       setError(message);
       throw err instanceof Error ? err : new Error(message);
@@ -1419,7 +1502,7 @@ export function SessionView({ autoFocus = false, screenRecorder = null, threadId
             harness={harness}
             onNewChat={onNewChat}
             onOpenThread={onOpenThread}
-            onResumed={() => { liveCursor.current = null; loadInfo(); void loadTail({ force: true }); }}
+            onResumed={() => { updatePendingSends([], threadId); liveCursor.current = null; loadInfo(); void loadTail({ force: true }); }}
             threadId={threadId}
           />
         </>
