@@ -1466,13 +1466,23 @@ export function buildTools({ context, profile, deployment, acl, onToolEvent, tur
       }),
       execute: async ({ query, hook }) => {
         const accounts = getGistAccounts();
+        if (!accounts.length) {
+          return "search_gists is not configured (GATEWAY_GIST_ACCOUNTS is empty), so gists were NOT searched. Say so; don't report that no gist exists.";
+        }
         const queryLc = query.toLowerCase();
         const hookLc = hook ? hook.toLowerCase() : null;
         const results = [];
+        const failed = [];
         for (const user of accounts) {
           const r = await ghFetch(`/users/${encodeURIComponent(user)}/gists?per_page=100`);
-          if (!r.ok) continue;
-          for (const g of (r.data || [])) {
+          // A 200 with an unreadable body isn't "no gists": count it as a failure.
+          if (!r.ok || !Array.isArray(r.data)) {
+            // An HTML error page would put raw markup in the agent's context; use the status.
+            const error = !r.ok ? (r.status && /</.test(r.error || "") ? `HTTP ${r.status}` : r.error) : "Invalid GitHub response";
+            failed.push({ user, error });
+            continue;
+          }
+          for (const g of r.data) {
             const desc = String(g.description || "").toLowerCase();
             const fileNames = Object.keys(g.files || {});
             const fileBlob = fileNames.join(" ").toLowerCase();
@@ -1483,10 +1493,21 @@ export function buildTools({ context, profile, deployment, acl, onToolEvent, tur
             }
           }
         }
-        if (results.length === 0) {
-          return `No existing gists found for "${query}"${hook ? ` (hook: ${hook})` : ""} across accounts: ${accounts.join(", ")}. You may need to create a new one.`;
+        // One line per distinct error, so a missing token isn't repeated per account.
+        const byError = new Map();
+        for (const { user, error } of failed) byError.set(error, [...(byError.get(error) || []), user]);
+        const gap = failed.length
+          ? ` Could not read ${[...byError].map(([error, users]) => `${users.join(", ")} (${error})`).join("; ")}, so ${failed.length === 1 ? "that account was" : "those accounts were"} NOT searched.`
+          : "";
+        if (failed.length === accounts.length) {
+          return `Gist search failed for every account, so gists were NOT searched.${gap}`;
         }
-        let out = `Found ${results.length} existing snippet(s):\n\n`;
+        const failedSet = new Set(failed.map((f) => f.user));
+        const searched = accounts.filter((u) => !failedSet.has(u));
+        if (results.length === 0) {
+          return `No gist descriptions or file names matched "${query}"${hook ? ` (hook: ${hook})` : ""} in the newest 100 public gists of: ${searched.join(", ")}.${gap} Older gists, secret gists and gist code were not searched.`;
+        }
+        let out = `Found ${results.length} existing snippet(s):${gap}\n\n`;
         for (const r of results) {
           out += `**[${r.source}]** ${r.description}\n  URL: ${r.url}\n  Files: ${r.files.join(", ")}\n\n`;
         }
